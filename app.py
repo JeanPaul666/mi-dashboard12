@@ -1,867 +1,861 @@
-"""
-Dashboard de ventas - Rústica (Proyecto Analítica de Datos e IA - UNMSM)
-Ejecutar:  streamlit run dashboard_rustica.py
-Requisitos: pip install streamlit pandas numpy plotly
-"""
-import io
-import math
-import os
+# -*- coding: utf-8 -*-
+# =====================================================================================
+# DASHBOARD ANALÍTICO · DATASET POS RÚSTICA (CAPA SILVER)
+# Curso: Analítica Descriptiva y Diagnóstica con Visualización y Storytelling (UNMSM)
+# Ejecución : streamlit run app.py
+# Requisitos: pip install streamlit pandas numpy scipy plotly seaborn matplotlib pyarrow
+# Archivo de datos esperado en la misma carpeta: dataset_pos_silver.parquet
+# =====================================================================================
 
-import numpy as np
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-import streamlit as st
+# ------------------------------------------------------------------------------------
+# 1. IMPORTACIÓN DE LIBRERÍAS
+# ------------------------------------------------------------------------------------
+import os                                    # Permite comprobar si el archivo parquet existe en disco
+import numpy as np                           # Cálculo numérico vectorizado (arreglos, raíces, infinitos)
+import pandas as pd                          # Manipulación de datos tabulares (DataFrame, groupby, pivot)
+import streamlit as st                       # Framework que construye la interfaz web del dashboard
+import plotly.express as px                  # Gráficos interactivos de alto nivel (barras, mapas de calor)
+import plotly.graph_objects as go            # Gráficos Plotly de bajo nivel (control total de trazas)
+import seaborn as sns                        # Mapa de calor de la matriz de correlación
+import matplotlib.pyplot as plt              # Figura base sobre la que seaborn dibuja
+from scipy import stats                      # Pruebas estadísticas (t, chi-cuadrado, correlaciones)
 
-# ----------------------------------------------------------------------------
-# Configuración y estilo
-# ----------------------------------------------------------------------------
-st.set_page_config(page_title="Rústica | Dashboard de Ventas", page_icon="🍕",
-                   layout="wide", initial_sidebar_state="expanded")
+# ------------------------------------------------------------------------------------
+# 2. CONFIGURACIÓN GENERAL DE LA PÁGINA Y ESTILO VISUAL
+# ------------------------------------------------------------------------------------
+st.set_page_config(                          # DEBE ser la primera instrucción de Streamlit del script
+    page_title="Analítica POS Rústica",      # Título que se muestra en la pestaña del navegador
+    page_icon="📊",                          # Ícono de la pestaña
+    layout="wide",                           # Usa todo el ancho de la pantalla (aspecto profesional)
+    initial_sidebar_state="expanded",        # La barra lateral de filtros inicia desplegada
+)
 
-GOLD, ORANGE, TEAL, GREEN, PURPLE = "#F5B700", "#E4572E", "#17BEBB", "#76B041", "#A06CD5"
-PALETTE = [GOLD, ORANGE, TEAL, GREEN, PURPLE, "#FF8C42", "#4EA5D9", "#D1495B"]
-DOW_ES = {0: "Lunes", 1: "Martes", 2: "Miércoles", 3: "Jueves", 4: "Viernes", 5: "Sábado", 6: "Domingo"}
-DOW_ORDER = list(DOW_ES.values())
-MES_ES = {1: "Ene", 2: "Feb", 3: "Mar", 4: "Abr", 5: "May", 6: "Jun",
-          7: "Jul", 8: "Ago", 9: "Sep", 10: "Oct", 11: "Nov", 12: "Dic"}
-DAYPART_ORDER = ["Madrugada", "Mañana", "Almuerzo", "After office", "Noche"]
+RUTA_PARQUET = "dataset_pos_silver.parquet"  # Nombre del archivo local con la capa silver
+COLOR_PRIMARIO = "#7A0019"                   # Color vino institucional (identidad UNMSM)
+COLOR_SECUNDARIO = "#C8A24A"                 # Color dorado de acento
+COLOR_NEUTRO = "#9AA3AF"                     # Gris para elementos de apoyo
+DIAS_NOMBRE = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]  # Etiquetas de días (0=Lunes)
 
-st.markdown(f"""
-<style>
-.stApp {{ background: radial-gradient(circle at 15% 0%, #1b1b1f 0%, #0d0d10 55%); }}
-section[data-testid="stSidebar"] {{ background:#111114; border-right:1px solid #2a2a2f; }}
-.hero {{ display:flex; align-items:center; gap:18px; padding:18px 24px; margin-bottom:14px;
-        border-radius:16px; background:linear-gradient(100deg,#000 0%,#1c1608 60%,#3a2a05 100%);
-        border:1px solid {GOLD}55; }}
-.hero .logo {{ width:54px; height:54px; border-radius:50%; background:#000; border:2px solid {GOLD};
-        display:flex; align-items:center; justify-content:center; font-weight:900; font-size:28px;
-        color:{GOLD}; font-style:italic; }}
-.hero h1 {{ margin:0; font-size:1.7rem; color:#fff; }}
-.hero p {{ margin:0; color:#b9b9c0; font-size:.9rem; }}
-div[data-testid="stMetric"] {{ background:#17171b; border:1px solid #2b2b31; border-left:4px solid {GOLD};
-        padding:14px 16px; border-radius:12px; }}
-div[data-testid="stMetricValue"] {{ color:#fff; font-size:1.55rem; }}
-div[data-testid="stMetricLabel"] p {{ color:#a8a8b0; font-size:.8rem; }}
-.stTabs [data-baseweb="tab-list"] {{ gap:6px; }}
-.stTabs [data-baseweb="tab"] {{ background:#17171b; border-radius:10px 10px 0 0; padding:10px 18px; }}
-.stTabs [aria-selected="true"] {{ background:{GOLD}22; border-bottom:3px solid {GOLD}; }}
-.note {{ background:#17171b; border:1px dashed {GOLD}66; padding:10px 14px; border-radius:10px;
-        color:#c9c9d0; font-size:.85rem; }}
-h2, h3 {{ color:#fff; }}
-</style>
-""", unsafe_allow_html=True)
+st.markdown(                                 # Inyecta CSS para dar aspecto de "tarjetas" a las métricas
+    """
+    <style>
+    .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}             /* Reduce márgenes de la página */
+    div[data-testid="stMetric"] {background: #FFFFFF; border: 1px solid #E5E7EB;
+        border-left: 5px solid #7A0019; padding: 12px 14px; border-radius: 10px;
+        box-shadow: 0 1px 3px rgba(0,0,0,.06);}                                /* Tarjeta blanca con borde vino */
+    div[data-testid="stMetricLabel"] p {font-size: 0.80rem; font-weight: 600;}  /* Etiqueta de KPI más compacta */
+    .stTabs [data-baseweb="tab-list"] {gap: 6px;}                              /* Separación entre pestañas */
+    .stTabs [data-baseweb="tab"] {background: #F3F4F6; border-radius: 8px 8px 0 0; padding: 8px 14px;}
+    h1, h2, h3 {color: #7A0019;}                                               /* Títulos en color vino */
+    </style>
+    """,
+    unsafe_allow_html=True,                  # Necesario para que Streamlit acepte etiquetas HTML/CSS
+)
 
-
-def style_fig(fig, height=380, legend=True):
-    fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                      height=height, margin=dict(l=10, r=10, t=45, b=10), colorway=PALETTE,
-                      font=dict(color="#e6e6ea"), showlegend=legend,
-                      legend=dict(orientation="h", y=-0.2))
-    fig.update_xaxes(gridcolor="#26262c")
-    fig.update_yaxes(gridcolor="#26262c")
-    return fig
-
-
-def soles(x):
-    return f"UMP {x:,.0f}"
+# ------------------------------------------------------------------------------------
+# 3. FUNCIONES UTILITARIAS (cálculos y formato reutilizables)
+# ------------------------------------------------------------------------------------
+def mostrar_tabla(d, **kw):
+    """Muestra un DataFrame a todo el ancho, compatible con versiones nuevas y antiguas de Streamlit."""
+    try:                                                 # Primero intenta la sintaxis moderna
+        st.dataframe(d, width="stretch", **kw)           # width="stretch" = ocupar todo el ancho disponible
+    except Exception:                                    # Si la versión instalada es antigua...
+        st.dataframe(d, use_container_width=True, **kw)  # ...usa el parámetro clásico equivalente
 
 
-def delta_pct(cur, prev):
-    if prev in (0, None) or pd.isna(prev):
+def estilo(fig, alto=380):
+    """Aplica un formato uniforme (plantilla limpia, márgenes, fuente) a todas las figuras Plotly."""
+    fig.update_layout(template="plotly_white", height=alto,          # Fondo blanco y altura fija
+                      margin=dict(l=10, r=10, t=45, b=10),           # Márgenes compactos
+                      font=dict(family="Arial", size=12),            # Tipografía legible
+                      legend=dict(orientation="h", y=-0.2))          # Leyenda horizontal bajo el gráfico
+    return fig                                                       # Devuelve la figura ya formateada
+
+
+def fmt_p(p):
+    """Formatea un p-valor como se reporta en informes académicos."""
+    return "p < 0.0001" if p < 1e-4 else f"p = {p:.4f}"             # Evita mostrar 0.0000
+
+
+def fuerza_correlacion(r):
+    """Traduce |r| a la escala estándar de interpretación vista en clase."""
+    a = abs(r)                                                       # El signo solo indica dirección, no fuerza
+    if np.isnan(a): return "No calculable"                          # Protege contra valores NaN
+    if a == 0: return "Nula"                                        # Variables totalmente independientes
+    if a < 0.30: return "Débil"                                     # Rango 0.01 – 0.29
+    if a < 0.50: return "Moderada"                                  # Rango 0.30 – 0.49
+    if a < 0.70: return "Moderadamente fuerte"                      # Rango 0.50 – 0.69
+    if a < 1.0: return "Fuerte / Alta"                              # Rango 0.70 – 0.99
+    return "Perfecta"                                               # |r| = 1
+
+
+def estado_semaforo(valor, meta):
+    """Semáforo R/A/V: verde si cumple la meta, amarillo hasta 1.5×meta, rojo si la excede más."""
+    if valor <= meta: return "🟢 Óptimo"                            # Cumple la meta
+    if valor <= meta * 1.5: return "🟡 Alerta"                      # Zona de tolerancia
+    return "🔴 Crítico"                                             # Fuera de tolerancia
+
+
+def ic_media(x, conf):
+    """Intervalo de confianza t para una media: devuelve (media, límite inferior, límite superior)."""
+    x = np.asarray(x, dtype=float)                                   # Convierte a arreglo numérico
+    n = len(x)                                                       # Tamaño de muestra
+    m = x.mean()                                                     # Media muestral
+    if n < 2: return m, np.nan, np.nan                               # Sin variabilidad no hay intervalo
+    se = x.std(ddof=1) / np.sqrt(n)                                  # Error estándar = s / √n
+    t_crit = stats.t.ppf(1 - (1 - conf) / 2, n - 1)                  # Valor crítico t bilateral
+    return m, m - t_crit * se, m + t_crit * se                       # Media ± margen de error
+
+
+def ic_diferencia_welch(a, b, conf):
+    """IC de la diferencia de medias (a-b) sin asumir varianzas iguales (Welch–Satterthwaite)."""
+    na, nb = len(a), len(b)                                          # Tamaños de cada grupo
+    va, vb = a.var(ddof=1), b.var(ddof=1)                            # Varianzas muestrales
+    se = np.sqrt(va / na + vb / nb)                                  # Error estándar de la diferencia
+    gl = (va / na + vb / nb) ** 2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))  # Grados de libertad de Welch
+    t_crit = stats.t.ppf(1 - (1 - conf) / 2, gl)                     # Valor crítico t con esos grados de libertad
+    dif = a.mean() - b.mean()                                        # Diferencia observada
+    return dif, dif - t_crit * se, dif + t_crit * se, gl             # Diferencia, límites e información de gl
+
+
+def cohen_d(a, b):
+    """Tamaño del efecto d de Cohen (diferencia estandarizada con desviación combinada)."""
+    na, nb = len(a), len(b)                                          # Tamaños de muestra
+    sp = np.sqrt(((na - 1) * a.var(ddof=1) + (nb - 1) * b.var(ddof=1)) / (na + nb - 2))  # Desviación combinada
+    return (a.mean() - b.mean()) / sp if sp > 0 else np.nan          # d = diferencia / desviación combinada
+
+
+def etiqueta_efecto(d):
+    """Clasifica la magnitud práctica del efecto según |d|."""
+    d = abs(d)                                                       # Solo importa la magnitud
+    if np.isnan(d): return "No calculable"
+    if d < 0.2: return "Trivial"                                     # Prácticamente nulo
+    if d < 0.5: return "Pequeño"
+    if d < 0.8: return "Mediano"
+    return "Grande"
+
+
+def calcular_meses(pre_f):
+    """Cuenta los días con datos por mes y marca como 'completo' el mes con ≥90% de sus días."""
+    dias = pre_f.groupby("mes")["fecha_transaccion"].nunique()       # Días distintos con ventas por mes
+    completo = pd.Series(dias.values >= 0.9 * dias.index.days_in_month, index=dias.index)  # Bandera de mes completo
+    return dias, completo                                            # Devuelve ambos resultados
+
+
+def tukey(s):
+    """Límites de Tukey: Q1-1.5·IQR y Q3+1.5·IQR para detectar valores atípicos."""
+    q1, q3 = s.quantile([0.25, 0.75]).values                         # Primer y tercer cuartil
+    iqr = q3 - q1                                                    # Rango intercuartílico
+    return q1, q3, iqr, q1 - 1.5 * iqr, q3 + 1.5 * iqr               # Cuartiles, IQR y límites
+
+
+# ------------------------------------------------------------------------------------
+# 4. CARGA, LIMPIEZA Y PREPROCESAMIENTO (BACKEND, SE EJECUTA UNA SOLA VEZ Y QUEDA EN CACHÉ)
+# ------------------------------------------------------------------------------------
+@st.cache_resource(show_spinner="Cargando y depurando el dataset (solo la primera vez)...")
+def obtener_datos(ruta):
+    """Lee el parquet, aplica limpieza idempotente y construye la tabla agregada por precuenta."""
+    log = []                                                         # Bitácora de transformaciones (reproducibilidad)
+    df = pd.read_parquet(ruta)                                       # Lee el archivo parquet completo en memoria
+    log.append(f"Lectura inicial: {len(df):,} filas × {df.shape[1]} columnas.")  # Registra dimensiones
+
+    df.columns = df.columns.str.strip().str.lower()                  # Estandariza nombres a minúsculas sin espacios
+    requeridas = ["id_precuenta", "id_tienda", "id_cajero", "hora_precuenta", "cant_adultos", "cant_ninos",
+                  "cantidad", "precio_unitario", "descuento_total", "categoria_familia"]  # Columnas imprescindibles
+    faltan = [c for c in requeridas if c not in df.columns]          # Detecta columnas ausentes
+    if faltan:                                                       # Si falta alguna...
+        raise ValueError(f"El parquet no contiene las columnas requeridas: {faltan}")  # ...detiene con mensaje claro
+
+    n0 = len(df)                                                     # Filas antes de deduplicar
+    df = df.drop_duplicates()                                        # Elimina filas duplicadas exactas (distorsionan SUM/COUNT)
+    log.append(f"Duplicados eliminados: {n0 - len(df):,}.")          # Registra cuántos se eliminaron
+
+    for c in ["fecha_proceso", "hora_precuenta", "hora_pedido"]:     # Recorre las columnas de fecha/hora
+        if c in df.columns:                                          # Solo si existen en el archivo
+            df[c] = pd.to_datetime(df[c], errors="coerce")           # Convierte a datetime; lo inválido pasa a NaT
+    n1 = len(df)                                                     # Filas antes de filtrar fechas inválidas
+    df = df[df["hora_precuenta"].notna()]                            # Sin fecha de transacción no hay análisis temporal
+    log.append(f"Filas sin fecha de precuenta descartadas: {n1 - len(df):,}.")  # Registra el descarte
+
+    for c in ["cant_adultos", "cant_ninos", "cantidad"]:             # Conteos enteros
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype("int32")  # Nulos → 0; entero con signo (-1 = anulación)
+    for c in ["precio_unitario", "descuento_total"]:                 # Importes decimales
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0).astype("float64")  # Nulos → 0.0
+    log.append("Tipos numéricos normalizados (enteros con signo e importes float64); nulos imputados con 0.")
+
+    df["id_cajero"] = df["id_cajero"].astype("string").fillna("SIN_CAJERO").astype("category")  # Cajero nulo → etiqueta explícita
+    df["id_tienda"] = df["id_tienda"].astype("string").astype("category")  # Tienda como categoría (ahorra memoria)
+    for c in ["categoria_familia", "nombre_subcategoria"]:           # Textos con espacios laterales ('CERVEZAS ')
+        if c in df.columns:                                          # Solo si la columna existe
+            df[c] = df[c].astype("string").str.strip().astype("category")  # Recorta espacios y vuelve a categoría
+    log.append("Textos de categoría recortados (.str.strip) y convertidos a 'category'.")
+
+    df["fecha_transaccion"] = df["hora_precuenta"].dt.normalize()    # Fecha OFICIAL de venta (reemplaza a fecha_proceso, desfasada)
+    df["total_detalle_bruto"] = df["cantidad"] * df["precio_unitario"]  # Venta teórica antes de descuentos
+    df["total_detalle_neto"] = df["total_detalle_bruto"] - df["descuento_total"]  # Dinero real que cuadra con caja
+    df["es_anulacion"] = df["cantidad"] < 0                          # Verdadero si la línea es una anulación posventa
+    df["tiene_descuento"] = df["descuento_total"] > 0                # Verdadero si la línea tuvo descuento/promoción
+    df["comensales"] = df["cant_adultos"] + df["cant_ninos"]         # Variable derivada: personas en la mesa
+    df["mes"] = df["fecha_transaccion"].dt.to_period("M").dt.to_timestamp()  # Primer día del mes (agregación temporal)
+    df["dia_num"] = df["fecha_transaccion"].dt.dayofweek.astype("int8")  # 0=Lunes … 6=Domingo
+    log.append("Variables derivadas creadas: fecha_transaccion, total_detalle_bruto/neto, es_anulacion, "
+               "tiene_descuento, comensales, mes y dia_num.")
+
+    g = df.groupby("id_precuenta", sort=False, observed=True)        # Agrupa las líneas por cuenta (unidad de análisis del ticket)
+    pre = g.agg(                                                     # Resume cada precuenta en una sola fila
+        id_tienda=("id_tienda", "first"),                            # Tienda donde ocurrió
+        fecha_transaccion=("fecha_transaccion", "first"),            # Fecha de la venta
+        hora_precuenta=("hora_precuenta", "first"),                  # Instante de apertura de la cuenta
+        ticket_neto=("total_detalle_neto", "sum"),                   # Ticket neto = suma de líneas netas
+        ticket_bruto=("total_detalle_bruto", "sum"),                 # Ticket bruto
+        descuento=("descuento_total", "sum"),                        # Descuento total de la cuenta
+        comensales=("comensales", "first"),                          # Personas (se repite en cada línea → first)
+        n_lineas=("cantidad", "size"),                               # Número de líneas de pedido
+        n_anulaciones=("es_anulacion", "sum"),                       # Líneas anuladas en la cuenta
+        tiene_descuento=("tiene_descuento", "max"),                  # Verdadero si alguna línea tuvo descuento
+        mes=("mes", "first"),                                        # Mes contable
+        dia_num=("dia_num", "first"),                                # Día 0–6
+    ).reset_index()                                                  # id_precuenta vuelve a ser columna
+    pre["id_tienda"] = pre["id_tienda"].astype(str)                  # Texto simple para evitar categorías vacías al agrupar
+    pre["tiene_descuento"] = pre["tiene_descuento"].astype(bool)     # Garantiza tipo booleano
+    pre["tipo_dia"] = np.where(pre["dia_num"] >= 5, "Sábado y Domingo", "Lunes a Viernes")  # Segmento de calendario
+    pre["dia_nombre"] = pre["dia_num"].map(dict(enumerate(DIAS_NOMBRE)))  # Nombre legible del día
+    log.append(f"Tabla por precuenta construida: {len(pre):,} cuentas "
+               "(total_precuenta NO se suma porque se repite en cada línea).")
+
+    calidad = pd.DataFrame({"tipo": df.dtypes.astype(str),           # Tipo de dato de cada columna
+                            "nulos": df.isna().sum()})               # Nulos restantes tras la limpieza
+    return df, pre, {"log": log, "calidad": calidad}                 # Entrega todo a la aplicación
+
+
+# ------------------------------------------------------------------------------------
+# 5. FUNCIONES DE AGREGACIÓN EN CACHÉ (evitan recalcular millones de filas en cada clic)
+# ------------------------------------------------------------------------------------
+@st.cache_data(show_spinner=False)
+def agg_categorias(tiendas, f1, f2):
+    """Ingreso neto por tienda × categoría_familia dentro del filtro activo."""
+    df_, _, _ = obtener_datos(RUTA_PARQUET)                          # Recupera el dataset ya cargado (caché de recurso)
+    m = df_["id_tienda"].isin(tiendas) & df_["fecha_transaccion"].between(f1, f2)  # Máscara de filtros
+    sub = df_.loc[m, ["id_tienda", "categoria_familia", "total_detalle_neto"]]     # Solo las columnas necesarias
+    out = (sub.groupby(["id_tienda", "categoria_familia"], observed=True)["total_detalle_neto"]
+              .sum().reset_index())                                  # GROUP BY + SUM
+    return out.astype({"id_tienda": str, "categoria_familia": str})  # Texto simple para el resto del tablero
+
+
+@st.cache_data(show_spinner=False)
+def agg_anulaciones(tiendas, f1, f2):
+    """Líneas y anulaciones por tienda × mes y por cajero."""
+    df_, _, _ = obtener_datos(RUTA_PARQUET)                          # Dataset cacheado
+    m = df_["id_tienda"].isin(tiendas) & df_["fecha_transaccion"].between(f1, f2)  # Máscara de filtros
+    sub = df_.loc[m, ["id_tienda", "mes", "id_cajero", "es_anulacion", "total_detalle_bruto"]].copy()  # Subconjunto
+    sub["monto_anulado"] = sub["total_detalle_bruto"].where(sub["es_anulacion"], 0.0)  # Importe solo de anulaciones
+    por_mes = (sub.groupby(["id_tienda", "mes"], observed=True)
+                  .agg(lineas=("es_anulacion", "size"), anulaciones=("es_anulacion", "sum"),
+                       monto_anulado=("monto_anulado", "sum")).reset_index())  # COUNT y SUM por tienda-mes
+    por_cajero = (sub.groupby("id_cajero", observed=True)
+                     .agg(lineas=("es_anulacion", "size"), anulaciones=("es_anulacion", "sum"))
+                     .reset_index())                                 # COUNT y SUM por cajero
+    por_mes["id_tienda"] = por_mes["id_tienda"].astype(str)          # Texto simple
+    por_cajero["id_cajero"] = por_cajero["id_cajero"].astype(str)    # Texto simple
+    return por_mes, por_cajero                                       # Devuelve ambas tablas
+
+
+@st.cache_data(show_spinner="Calculando correlaciones...")
+def corr_resultados(tiendas, f1, f2):
+    """Pearson, Spearman y Kendall entre comensales y ticket, más matrices y controles de confusión."""
+    _, pre_, _ = obtener_datos(RUTA_PARQUET)                         # Tabla por precuenta cacheada
+    m = pre_["id_tienda"].isin(tiendas) & pre_["fecha_transaccion"].between(f1, f2)  # Filtros activos
+    ok = m & (pre_["comensales"] > 0) & (pre_["ticket_neto"] > 0)    # Cuentas válidas: con comensales y ticket positivo
+    b = pre_.loc[ok, ["id_tienda", "comensales", "ticket_neto", "n_lineas", "descuento", "hora_precuenta"]].copy()
+    b["hora_dia"] = b["hora_precuenta"].dt.hour                      # Hora de apertura (0–23) como variable numérica
+    b = b.drop(columns="hora_precuenta")                             # Ya no se necesita la marca completa
+    out = {"n": len(b)}                                              # Tamaño de la base de correlación
+    if len(b) < 30:                                                  # Con menos de 30 cuentas no es confiable
+        return out
+    vars_ = ["comensales", "n_lineas", "descuento", "hora_dia", "ticket_neto"]  # Variables de la matriz
+    muestra = b.sample(min(20000, len(b)), random_state=42)          # Muestra reproducible para Kendall (computacionalmente costoso)
+    out["pearson_m"] = b[vars_].corr(method="pearson")               # Matriz de Pearson (relación lineal)
+    out["spearman_m"] = b[vars_].corr(method="spearman")             # Matriz de Spearman (relación monótona por rangos)
+    out["kendall_m"] = muestra[vars_].corr(method="kendall")         # Matriz de Kendall (sobre la muestra)
+    out["pearson_r"], out["pearson_p"] = stats.pearsonr(b["comensales"], b["ticket_neto"])      # r y p de Pearson
+    out["spearman_rho"], out["spearman_p"] = stats.spearmanr(b["comensales"], b["ticket_neto"])  # ρ y p de Spearman
+    out["kendall_tau"], out["kendall_p"] = stats.kendalltau(muestra["comensales"], muestra["ticket_neto"])  # τ y p de Kendall
+    _, _, _, li, ls = tukey(b["ticket_neto"])                        # Límites de Tukey del ticket
+    sin = b[(b["ticket_neto"] >= li) & (b["ticket_neto"] <= ls)]     # Base sin valores atípicos
+    out["pearson_sin_outliers"] = stats.pearsonr(sin["comensales"], sin["ticket_neto"])[0]  # Pearson tras quitar outliers
+    out["por_tienda"] = pd.Series({t: stats.spearmanr(g["comensales"], g["ticket_neto"])[0]
+                                   for t, g in b.groupby("id_tienda")})  # Spearman dentro de cada tienda (control de confusión)
+    out["muestra_scatter"] = b.sample(min(5000, len(b)), random_state=1)[["comensales", "ticket_neto"]]  # Puntos para graficar
+    return out
+
+
+def test_brecha(pre_f, conf):
+    """Compara el ticket neto de Sábado y Domingo vs Lunes a Viernes con t de Welch y Mann-Whitney."""
+    pv = pre_f[pre_f["ticket_neto"] > 0]                             # Solo cuentas con ticket positivo
+    a = pv.loc[pv["tipo_dia"] == "Sábado y Domingo", "ticket_neto"].values  # Grupo A: fin de jornada de descanso
+    b = pv.loc[pv["tipo_dia"] == "Lunes a Viernes", "ticket_neto"].values   # Grupo B: días hábiles
+    if len(a) < 2 or len(b) < 2:                                     # Se necesitan ambos grupos con datos
         return None
-    return f"{(cur / prev - 1) * 100:+.1f}%"
+    t, p = stats.ttest_ind(a, b, equal_var=False)                    # t de Welch (no asume varianzas iguales)
+    dif, lo, hi, gl = ic_diferencia_welch(a, b, conf)                # Diferencia con su intervalo de confianza
+    rng = np.random.default_rng(42)                                  # Generador reproducible
+    sa = rng.choice(a, size=min(len(a), 100000), replace=False)      # Submuestra A para la prueba no paramétrica
+    sb = rng.choice(b, size=min(len(b), 100000), replace=False)      # Submuestra B
+    _, p_u = stats.mannwhitneyu(sa, sb, alternative="two-sided")     # U de Mann-Whitney (alternativa robusta a outliers)
+    return {"media_a": a.mean(), "media_b": b.mean(), "n_a": len(a), "n_b": len(b),
+            "brecha_pct": (a.mean() / b.mean() - 1) * 100, "t": t, "p": p, "gl": gl,
+            "dif": dif, "lo": lo, "hi": hi, "d": cohen_d(a, b), "p_u": p_u,
+            "ic_a": ic_media(a, conf), "ic_b": ic_media(b, conf)}    # Todo el resultado en un diccionario
 
 
-# ----------------------------------------------------------------------------
-# Carga y preparación de datos
-# ----------------------------------------------------------------------------
-NUM_COLS = ["adultos", "ninos", "totalprecuenta", "cantidad", "precio", "descuento_total", "totaldetalle"]
-CAT_COLS = ["idtienda", "producto", "categoria", "subcategoria", "idpromocion", "idmotivosrechazos",
-            "horapedido", "horaprecuenta", "fechaproceso"]
-NEEDED = ["idprecuenta", "idtienda", "fechaproceso", "horaprecuenta", "adultos", "ninos", "totalprecuenta",
-          "nroorden", "idarticulos", "producto", "horapedido", "cantidad", "precio", "descuento_total",
-          "totaldetalle", "idmotivosrechazos", "idpromocion", "categoria", "subcategoria"]
-NULL_TOKENS = {"", "nan", "none", "0", "0.0", "null"}
+# ------------------------------------------------------------------------------------
+# 6. CARGA DE DATOS Y VALIDACIÓN DE EXISTENCIA DEL ARCHIVO
+# ------------------------------------------------------------------------------------
+if not os.path.exists(RUTA_PARQUET):                                 # Verifica que el parquet esté junto a app.py
+    st.error(f"No se encontró '{RUTA_PARQUET}'. Colócalo en la misma carpeta que app.py y recarga.")
+    st.stop()                                                        # Detiene la ejecución del script
 
+try:                                                                 # Intenta cargar y limpiar los datos
+    df, pre, info = obtener_datos(RUTA_PARQUET)                      # Ejecuta (o recupera de caché) el preprocesamiento
+except Exception as e:                                               # Si ocurre cualquier problema...
+    st.error(f"Error al preparar los datos: {e}")                    # ...lo muestra de forma legible
+    st.stop()                                                        # ...y detiene la aplicación
 
-def _norm(c):
-    return str(c).strip().strip('"').lower()
+# ------------------------------------------------------------------------------------
+# 7. BARRA LATERAL: FILTROS Y PARÁMETROS ESTADÍSTICOS
+# ------------------------------------------------------------------------------------
+with st.sidebar:                                                     # Todo lo que sigue se dibuja en la barra lateral
+    st.markdown("## 🎛️ Panel de control")                            # Título del panel
+    tiendas_todas = sorted(map(str, df["id_tienda"].unique()))       # Lista ordenada de tiendas disponibles
+    tiendas_sel = st.multiselect("Tiendas", tiendas_todas, default=tiendas_todas)  # Filtro multiselección
+    fmin = pre["fecha_transaccion"].min().date()                     # Primera fecha del dataset
+    fmax = pre["fecha_transaccion"].max().date()                     # Última fecha del dataset
+    rango = st.date_input("Rango de fechas de venta", value=(fmin, fmax), min_value=fmin, max_value=fmax)  # Calendario
+    st.markdown("---")                                               # Separador visual
+    st.markdown("### Parámetros de inferencia")                      # Subtítulo
+    alpha = st.selectbox("Nivel de significancia (α)", [0.05, 0.01, 0.001], index=2,
+                         help="Con millones de registros se recomienda α = 0.001 y reportar el tamaño del efecto.")
+    conf = st.selectbox("Nivel de confianza del IC", [0.90, 0.95, 0.99], index=1)  # Confianza de los intervalos
+    st.markdown("### Parámetros de KPI")                             # Subtítulo
+    meta_anul = st.number_input("Meta de anulación (% de líneas)", 0.1, 20.0, 2.0, 0.1)  # Meta editable del KPI 3
+    umbral_caida = st.slider("Umbral de caída mensual (%)", 1, 40, 10)  # Umbral de alerta del KPI 4
+    st.caption("Los valores por defecto son supuestos de trabajo: ajústalos a la meta real del negocio.")
 
+if len(tiendas_sel) == 0:                                            # Si el usuario deseleccionó todas las tiendas
+    st.warning("Selecciona al menos una tienda.")
+    st.stop()
+if not isinstance(rango, (tuple, list)) or len(rango) != 2:          # El calendario requiere fecha inicial y final
+    st.info("Selecciona una fecha inicial y una final.")
+    st.stop()
 
-def _map_cat(s, func, default):
-    """Aplica func solo a las categorías únicas (rápido en archivos grandes) y lo expande a todas las filas."""
-    cats = s.cat.categories
-    codes = s.cat.codes.to_numpy()
-    if len(cats) == 0:  # columna totalmente vacía
-        return np.full(len(codes), default)
-    arr = np.asarray(func(pd.Series(cats).astype(str)))
-    return np.where(codes >= 0, arr[np.clip(codes, 0, max(len(arr) - 1, 0))], default)
+tiendas_sel = tuple(tiendas_sel)                                     # Tupla (hashable) para las funciones en caché
+f1, f2 = pd.Timestamp(rango[0]), pd.Timestamp(rango[1])              # Fechas del filtro como Timestamp
+pre_f = pre[pre["id_tienda"].isin(tiendas_sel) & pre["fecha_transaccion"].between(f1, f2)]  # Precuentas filtradas
+if pre_f.empty:                                                      # Sin datos no hay nada que graficar
+    st.warning("No hay ventas con los filtros seleccionados.")
+    st.stop()
 
+# ------------------------------------------------------------------------------------
+# 8. ENCABEZADO Y CÁLCULO DE LOS 6 KPIs PRINCIPALES
+# ------------------------------------------------------------------------------------
+st.title("📊 Analítica Descriptiva y Diagnóstica · POS Rústica")     # Título principal
+st.caption(f"{len(pre_f):,} precuentas · {len(tiendas_sel)} tiendas · "
+           f"{f1:%Y-%m-%d} a {f2:%Y-%m-%d}")                         # Subtítulo con el alcance del filtro
 
-def _hours(cats):
-    h = cats.str.extract(r"(\d{1,2}):(\d{2})")[0]
-    return pd.to_numeric(h, errors="coerce").to_numpy(dtype=float)
+pv = pre_f[pre_f["ticket_neto"] > 0]                                 # Precuentas válidas (ticket positivo)
+mediana_g = pv["ticket_neto"].median()                               # KPI 1: ticket neto mediano
+cv_g = pv["ticket_neto"].std() / pv["ticket_neto"].mean() * 100      # Coeficiente de variación global
 
+cat_f = agg_categorias(tiendas_sel, f1, f2)                          # Ingreso por tienda × categoría
+tot_cat = cat_f.groupby("categoria_familia")["total_detalle_neto"].sum().sort_values(ascending=False)  # Ingreso por categoría
+top3_g = tot_cat.head(3).sum() / tot_cat.sum() * 100                 # KPI 2: % del ingreso en las 3 categorías líderes
 
-DATE_FORMATS = {"Automático (recomendado)": None, "Mes/Día/Año  (ej. 1/31/2025)": "%m/%d/%Y",
-                "Día/Mes/Año  (ej. 31/1/2025)": "%d/%m/%Y", "Año-Mes-Día  (ej. 2025-01-31)": "%Y-%m-%d"}
+por_mes_an, por_cajero_an = agg_anulaciones(tiendas_sel, f1, f2)     # Datos de anulación
+tasa_g = por_mes_an["anulaciones"].sum() / por_mes_an["lineas"].sum() * 100  # KPI 3: tasa global de anulación
 
+dias_datos, completo = calcular_meses(pre_f)                         # Meses completos vs parciales
+tot_mes = pre_f.groupby("mes")["ticket_neto"].sum()                  # Ingreso neto mensual total
+tot_ok = tot_mes.where(completo.reindex(tot_mes.index))              # Anula meses incompletos (evita falsas caídas)
+mom_tot = ((tot_ok / tot_ok.shift(1) - 1) * 100).replace([np.inf, -np.inf], np.nan).dropna()  # Variación mensual %
+mom_ult = mom_tot.iloc[-1] if len(mom_tot) else np.nan               # KPI 4: último crecimiento mensual válido
 
-def _parse_dates(cats, fmt, auto_fix=False):
-    """Parsea fechas únicas. En automático prueba varios formatos y elige el que deja más fechas válidas.
-    Con auto_fix detecta fechas con día y mes intercambiados (p. ej. 2025-02-01 que en realidad es 2025-01-02):
-    son fechas aisladas posteriores al último mes con cobertura densa cuyo intercambio cae en un día faltante
-    de ese último mes."""
-    orig = cats.astype(str)
-    c = orig.str.strip().str.split(" ").str[0].str.split("T").str[0]
-    cands = [fmt] if fmt else ["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%m-%d-%Y"]
-    best, best_n, best_f = None, -1, None
-    for f in cands:
-        parsed = pd.to_datetime(c, format=f, errors="coerce")
-        n = int(parsed.notna().sum())
-        if n > best_n:
-            best, best_n, best_f = parsed, n, f
-    best = best.dt.normalize()
-    fixed = []
-    if auto_fix:
-        valid = best.dropna()
-        if len(valid):
-            per = valid.dt.to_period("M")
-            counts = valid.groupby(per).size()
-            dense = counts[counts >= 10].index
-            if len(dense):
-                last = dense.max()
-                have = set(valid)
-                best = best.copy()
-                for idx, d in valid[per > last].items():
-                    if d.day <= 12:
-                        t = pd.Timestamp(year=d.year, month=d.day, day=d.month)
-                        if t.to_period("M") in (last, last + 1) and t not in have:
-                            fixed.append((orig.loc[idx], t))
-                            best.loc[idx] = t
-                            have.add(t)
-    return best.to_numpy(), best_f, fixed
+cr = corr_resultados(tiendas_sel, f1, f2)                            # KPI 5: resultados de correlación
+rho = cr.get("spearman_rho", np.nan)                                 # ρ de Spearman (NaN si no hay datos suficientes)
 
+res_b = test_brecha(pre_f, conf)                                     # KPI 6: prueba de brecha de ticket
 
-def _open(source):
-    return io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
-
-
-@st.cache_resource(show_spinner="Cargando y depurando datos (archivos grandes pueden tardar 1-2 min)...")
-def load_data(source, mtime, decimal: str, datefmt, auto_fix=True) -> pd.DataFrame:
-    # separador y codificación
-    if isinstance(source, (bytes, bytearray)):
-        head_bytes = bytes(source[:5000])
-    else:
-        with open(source, "rb") as f:
-            head_bytes = f.read(5000)
-    try:
-        head = head_bytes.decode("utf-8-sig", errors="strict").split("\n")[0]
-        encodings = ["utf-8-sig", "latin-1"]
-    except UnicodeDecodeError:
-        head = head_bytes.decode("latin-1").split("\n")[0]
-        encodings = ["latin-1"]
-    sep = max([",", ";", "\t", "|"], key=head.count)
-    raw_lines = [ln[:250] for ln in head_bytes.decode("utf-8-sig", errors="replace").splitlines()[:3]]
-
-    def _read(enc, numeric_as_str=False):
-        src = _open(source)
-        header = pd.read_csv(src, sep=sep, nrows=0, encoding=enc).columns
-        real = {_norm(c): c for c in header}
-        use = [real[c] for c in NEEDED if c in real]
-        dtypes = {}
-        for c in CAT_COLS:
-            if c in real:
-                dtypes[real[c]] = "category"
-        for c in NUM_COLS:
-            if c in real:
-                dtypes[real[c]] = "object" if numeric_as_str else "float64"
-        src = _open(source)
-        return pd.read_csv(src, sep=sep, encoding=enc, usecols=use, dtype=dtypes,
-                           decimal=decimal, low_memory=False)
-
-    df = None
-    for enc in encodings:
-        try:
-            try:
-                df = _read(enc)
-            except ValueError:
-                df = _read(enc, numeric_as_str=True)
-                for c in NUM_COLS:
-                    if c in {_norm(x) for x in df.columns}:
-                        pass
-            break
-        except UnicodeDecodeError:
-            continue
-    if df is None:
-        raise ValueError("No se pudo leer el archivo con las codificaciones probadas.")
-    df.columns = [_norm(c) for c in df.columns]
-    for c in NUM_COLS:
-        if c in df.columns and df[c].dtype == object:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-
-    # fechas y horas (se parsean solo los valores únicos)
-    used = {}
-
-    def _dates(c):
-        arr, f, fixed = _parse_dates(c, datefmt, auto_fix)
-        used["f"] = f
-        used["fixed"] = fixed
-        used["sample"] = [(str(a), "NaT" if pd.isna(b) else str(pd.Timestamp(b).date()))
-                          for a, b in zip(c.head(6), arr[:6])]
-        return arr
-
-    df["fecha"] = _map_cat(df["fechaproceso"], _dates, np.datetime64("NaT", "ns"))
-    df["fecha"] = pd.to_datetime(df["fecha"])
-    _fx = used.get("fixed", [])
-    fix_rows = int(df["fechaproceso"].isin([a for a, _ in _fx]).sum()) if _fx else 0
-    hp = _map_cat(df["horapedido"], _hours, np.nan) if "horapedido" in df.columns else np.full(len(df), np.nan)
-    hpre = _map_cat(df["horaprecuenta"], _hours, np.nan) if "horaprecuenta" in df.columns else np.full(len(df), np.nan)
-    df["hora"] = np.where(np.isnan(hp), hpre, hp)
-    df = df.drop(columns=[c for c in ["horapedido", "horaprecuenta", "fechaproceso"] if c in df.columns])
-
-    df["daypart"] = pd.cut(df["hora"], bins=[-1, 5, 11, 16, 18, 24], labels=DAYPART_ORDER)
-    df["dow"] = df["fecha"].dt.dayofweek.map(DOW_ES)
-    df["anio"] = df["fecha"].dt.year
-    df["mes"] = df["fecha"].dt.month
-    df["tienda"] = _map_cat(df["idtienda"], lambda c: pd.Series(np.where(c.str.strip().str.upper().str.startswith("LOCAL"), c.str.strip().str.replace("_", " ", regex=False).str.title(), "Local " + c.str.strip())), "Local ?")
-
-    df["rechazado"] = _map_cat(df["idmotivosrechazos"],
-                               lambda c: ~c.str.strip().str.lower().isin(NULL_TOKENS), False).astype(bool)
-    df["con_promo"] = _map_cat(df["idpromocion"],
-                               lambda c: ~c.str.strip().str.lower().isin(NULL_TOKENS), False).astype(bool)
-
-    for c, fill in [("producto", "(sin nombre)"), ("categoria", "(sin categoría)"),
-                    ("subcategoria", "(sin subcategoría)")]:
-        df[c] = df[c].astype(object).fillna(fill)
-    for c in ["idtienda", "idpromocion", "idmotivosrechazos"]:
-        df[c] = df[c].astype(object)
-    df.attrs["date_format"] = used.get("f")
-    df.attrs["fix_n"] = len(_fx)
-    df.attrs["fix_rows"] = fix_rows
-    df.attrs["fix_examples"] = [f"{a} → {t:%Y-%m-%d}" for a, t in _fx[:4]]
-    df.attrs["sep"] = sep
-    df.attrs["raw_head"] = raw_lines
-    df.attrs["date_sample"] = used.get("sample", [])
-    return df
-
-
-def ticket_table(d: pd.DataFrame) -> pd.DataFrame:
-    """Una fila por cuenta (idprecuenta). totalprecuenta se repite por línea: se usa la suma de totaldetalle."""
-    t = d.groupby(["idtienda", "tienda", "fecha", "idprecuenta"], observed=True).agg(
-        venta=("totaldetalle", "sum"), hora=("hora", "min"),
-        adultos=("adultos", "max"), ninos=("ninos", "max")).reset_index()
-    t["personas"] = t["adultos"].fillna(0) + t["ninos"].fillna(0)
-    t["daypart"] = pd.cut(t["hora"], bins=[-1, 5, 11, 16, 18, 24], labels=DAYPART_ORDER)
-    t["dow"] = t["fecha"].dt.dayofweek.map(DOW_ES)
-    return t
-
-
-# ----------------------------------------------------------------------------
-# Sidebar
-# ----------------------------------------------------------------------------
-with st.sidebar:
-    st.markdown("### 📂 Datos")
-    ruta = st.text_input("Ruta del CSV en tu PC (recomendado para archivos grandes)",
-                         placeholder=r"C:\Users\jeanf\Downloads\ventas.csv")
-    up = st.file_uploader("...o sube un CSV (máx. 200 MB)", type=["csv", "txt"])
-    decimal = st.radio("Separador decimal", [".", ","], horizontal=True)
-    datefmt_label = st.selectbox("Formato de fechas", list(DATE_FORMATS))
-    datefmt = DATE_FORMATS[datefmt_label]
-    auto_fix = st.checkbox("Corregir fechas con día y mes intercambiados (automático)", value=True)
-
-ruta = ruta.strip().strip('"')
-if ruta:
-    if not os.path.isfile(ruta):
-        st.sidebar.error("No se encontró ese archivo. Revisa la ruta.")
-        st.stop()
-    source, mtime = ruta, os.path.getmtime(ruta)
-elif up is not None:
-    source, mtime = up.getvalue(), 0
+k1, k2, k3, k4, k5, k6 = st.columns(6)                               # Seis columnas para seis KPIs
+k1.metric("Ticket neto mediano", f"{mediana_g:,.2f}", f"CV {cv_g:.0f}%", delta_color="off")
+k2.metric("Concentración Top-3 categorías", f"{top3_g:.1f}%", "del ingreso neto", delta_color="off")
+k3.metric("Tasa de anulación", f"{tasa_g:.2f}%", f"meta ≤ {meta_anul:.1f}%",
+          delta_color="inverse" if tasa_g > meta_anul else "normal")
+k4.metric("Crecimiento mensual del ingreso",
+          "n/d" if np.isnan(mom_ult) else f"{mom_ult:+.1f}%",
+          "" if np.isnan(mom_ult) else f"mes {mom_tot.index[-1]:%Y-%m}", delta_color="off")
+k5.metric("Correlación ρ comensales–ticket", "n/d" if np.isnan(rho) else f"{rho:.3f}",
+          "" if np.isnan(rho) else fuerza_correlacion(rho), delta_color="off")
+if res_b:                                                            # Solo si la prueba pudo calcularse
+    k6.metric("Brecha ticket Sáb-Dom vs Lun-Vie", f"{res_b['brecha_pct']:+.1f}%",
+              "significativa" if res_b["p"] <= alpha else "no significativa", delta_color="off")
 else:
-    source = None
+    k6.metric("Brecha ticket Sáb-Dom vs Lun-Vie", "n/d", "sin datos en ambos grupos", delta_color="off")
 
-if source is None:
-    st.markdown("""<div class="hero"><div class="logo">R</div><div>
-    <h1>Dashboard de Ventas · Rústica</h1><p>Indica la ruta de tu CSV o súbelo en la barra lateral para comenzar.</p></div></div>""",
-                unsafe_allow_html=True)
-    st.info("Campos esperados: idprecuenta, idtienda, idpersonalcajero, fechaproceso, HoraPrecuenta, adultos, "
-            "ninos, idreservacion, totalprecuenta, nroorden, idarticulos, producto, HoraPedido, cantidad, precio, "
-            "descuento_total, totaldetalle, idmotivosrechazos, obsrechazo, idpromocion, idmesas, idfamilias, "
-            "categoria, idsubfamilia, subcategoria, idusuario.")
-    st.stop()
+with st.expander("🧹 Bitácora de preprocesamiento (backend) y calidad de datos"):  # Panel plegable de auditoría
+    for linea in info["log"]:                                        # Muestra cada paso de limpieza registrado
+        st.write("•", linea)
+    mostrar_tabla(info["calidad"])                                   # Tipos de dato y nulos finales por columna
 
-data = load_data(source, mtime, decimal, datefmt, auto_fix)
-if data.attrs.get("fix_n"):
-    st.sidebar.success(f"Se corrigieron {data.attrs['fix_n']} fechas con día y mes intercambiados "
-                       f"({data.attrs['fix_rows']:,} filas). Ej.: " + " · ".join(data.attrs["fix_examples"]))
-_ok = data["fecha"].notna().mean() * 100
-st.sidebar.caption(f"Formato de fecha usado: {data.attrs.get('date_format')} · fechas válidas: {_ok:.1f}%")
-if _ok < 99:
-    st.sidebar.warning("Hay fechas que no se pudieron leer. Prueba otro formato en la lista.")
-with st.sidebar.expander("🔍 Diagnóstico de lectura"):
-    st.write("Separador detectado:", repr(data.attrs.get("sep")))
-    st.write("Primeras líneas del archivo (texto real, sin pasar por Excel):")
-    st.code("\n".join(data.attrs.get("raw_head", [])), language=None)
-    st.write("Fechas únicas: texto original → fecha leída")
-    st.dataframe(pd.DataFrame(data.attrs.get("date_sample", []), columns=["Original", "Leída"]),
-                 hide_index=True, use_container_width=True)
-    st.write(f"Filas cargadas: {len(data):,} · Cuentas: {data['idprecuenta'].nunique():,} · "
-             f"Rango: {data['fecha'].min():%d/%m/%Y} → {data['fecha'].max():%d/%m/%Y}")
-missing = [c for c in ["idprecuenta", "idtienda", "fecha", "totaldetalle", "producto"] if c not in data.columns]
-if missing:
-    st.error(f"Faltan columnas obligatorias: {missing}")
-    st.stop()
+# ------------------------------------------------------------------------------------
+# 9. PESTAÑAS TEMÁTICAS (una por KPI, nombradas con el tema técnico)
+# ------------------------------------------------------------------------------------
+tabs = st.tabs([
+    "📈 Ticket Neto · Tendencia Central y Dispersión",
+    "🧩 Mix de Carta · Segmentación y Cruces",
+    "🚦 Tasa de Anulación · Semáforo de KPI",
+    "💰 Ingreso Neto · Agregación y Crecimiento",
+    "🔗 Comensales vs Ticket · Correlación",
+    "🧪 Brecha de Ticket · Pruebas de Hipótesis",
+])
 
-with st.sidebar:
-    st.markdown("### 🎛️ Filtros")
-    fmin, fmax = data["fecha"].min(), data["fecha"].max()
-    rango = st.date_input("Rango de fechas", (fmin.date(), fmax.date()),
-                          min_value=fmin.date(), max_value=fmax.date())
-    locales = sorted(data["tienda"].unique())
-    sel_loc = st.multiselect("Locales", locales, default=locales)
-    cats = sorted(data["categoria"].unique())
-    sel_cat = st.multiselect("Categorías", cats, default=cats)
-    sel_dp = st.multiselect("Franja del día", DAYPART_ORDER, default=DAYPART_ORDER)
-    excl_rech = st.checkbox("Excluir líneas rechazadas", value=True)
-    st.caption("Franjas: Madrugada 0-5h · Mañana 6-11h · Almuerzo 12-16h · After office 17-18h · Noche 19h+")
-
-if isinstance(rango, tuple) and len(rango) == 2:
-    d0, d1 = pd.Timestamp(rango[0]), pd.Timestamp(rango[1])
-else:
-    d0, d1 = fmin, fmax
-
-df = data[(data["fecha"] >= d0) & (data["fecha"] <= d1) & data["tienda"].isin(sel_loc)
-          & data["categoria"].isin(sel_cat)]
-df = df[df["daypart"].isin(sel_dp) | df["daypart"].isna()]
-if excl_rech:
-    df = df[~df["rechazado"]]
-if df.empty:
-    st.warning("No hay datos con los filtros seleccionados.")
-    st.stop()
-
-tk = ticket_table(df)
-
-# ----------------------------------------------------------------------------
-# Encabezado y KPIs
-# ----------------------------------------------------------------------------
-st.markdown(f"""<div class="hero"><div class="logo">R</div><div>
-<h1>Dashboard de Ventas · Rústica</h1>
-<p>{len(sel_loc)} locales · {df['fecha'].min():%d/%m/%Y} → {df['fecha'].max():%d/%m/%Y} ·
-{len(df):,} líneas de pedido · {tk['idprecuenta'].nunique():,} cuentas</p></div></div>""", unsafe_allow_html=True)
-
-ventas = df["totaldetalle"].sum()
-n_tk = len(tk)
-tkp = ventas / n_tk if n_tk else 0
-unid = df["cantidad"].sum()
-bruto = (df["cantidad"] * df["precio"]).sum()
-desc = df["descuento_total"].sum()
-desc_pct = desc / bruto * 100 if bruto else 0
-ppc = tk["venta"].sum() / tk["personas"].sum() if tk["personas"].sum() else np.nan
-
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Venta total", soles(ventas))
-c2.metric("Cuentas (tickets)", f"{n_tk:,}")
-c3.metric("Ticket promedio (TKP)", f"UMP {tkp:,.2f}")
-c4.metric("Unidades vendidas", f"{unid:,.0f}")
-c5.metric("Descuento / venta bruta", f"{desc_pct:.1f}%")
-
-# Ventas ayer / semana / mes (respecto al último día con datos del filtro)
-last = df["fecha"].max()
-dv = df.groupby("fecha")["totaldetalle"].sum()
-v_ayer, v_ayer_prev = dv.get(last, 0), dv.get(last - pd.Timedelta(days=7), 0)
-v_sem = dv[(dv.index > last - pd.Timedelta(days=7)) & (dv.index <= last)].sum()
-v_sem_prev = dv[(dv.index > last - pd.Timedelta(days=14)) & (dv.index <= last - pd.Timedelta(days=7))].sum()
-mes_ini = last.replace(day=1)
-v_mes = dv[dv.index >= mes_ini].sum()
-prev_ini = (mes_ini - pd.Timedelta(days=1)).replace(day=1)
-prev_fin = prev_ini + pd.Timedelta(days=(last - mes_ini).days)
-v_mes_prev = dv[(dv.index >= prev_ini) & (dv.index <= prev_fin)].sum()
-
-k1, k2, k3, k4 = st.columns(4)
-k1.metric(f"Último día ({last:%d/%m})", soles(v_ayer), delta_pct(v_ayer, v_ayer_prev), help="Vs. mismo día de la semana anterior")
-k2.metric("Últimos 7 días", soles(v_sem), delta_pct(v_sem, v_sem_prev), help="Vs. los 7 días previos")
-k3.metric(f"Mes en curso ({MES_ES[last.month]})", soles(v_mes), delta_pct(v_mes, v_mes_prev), help="Vs. mismo tramo del mes anterior")
-k4.metric("Venta por persona", f"UMP {ppc:,.2f}" if not pd.isna(ppc) else "n/d")
-
-st.write("")
-tabs = st.tabs(["📈 Resumen", "🍽️ Productos", "⏰ Horarios y dotación", "🏷️ Promociones",
-                "🔮 Pronóstico base", "🧪 Calidad de datos", "📐 Estadística (EDA)"])
-
-# ----------------------------------------------------------------------------
-# TAB 1 - Resumen
-# ----------------------------------------------------------------------------
+# ===================== PESTAÑA 1 · ESTADÍSTICA DESCRIPTIVA =====================
 with tabs[0]:
-    a, b = st.columns([1.1, 1])
-    with a:
-        by_loc = df.groupby("tienda")["totaldetalle"].sum().sort_values().reset_index()
-        fig = px.bar(by_loc, x="totaldetalle", y="tienda", orientation="h", text_auto=".3s",
-                     title="Venta acumulada por local", labels={"totaldetalle": "Venta (UMP)", "tienda": ""})
-        fig.update_traces(marker_color=GOLD)
-        st.plotly_chart(style_fig(fig, 420, False), use_container_width=True)
-    with b:
-        by_cat = df.groupby("categoria")["totaldetalle"].sum().reset_index()
-        fig = px.pie(by_cat, names="categoria", values="totaldetalle", hole=.55, title="Mix por categoría")
-        fig.update_traces(textinfo="percent", marker=dict(line=dict(color="#0d0d10", width=2)))
-        st.plotly_chart(style_fig(fig, 420), use_container_width=True)
+    st.subheader("KPI 1 · Ticket Neto Mediano por Precuenta")
+    st.info("**Pregunta SMART:** ¿Cuál es el ticket neto mediano por precuenta en cada tienda durante el periodo "
+            "filtrado y cuántas tiendas superan un CV del 35%, para priorizar en el próximo trimestre la "
+            "estandarización de la carta y los precios en las tiendas más heterogéneas?")
+    st.caption(f"Se excluyen {len(pre_f) - len(pv):,} precuentas con ticket ≤ 0 (anulaciones totales). "
+               "Se usa la mediana como KPI porque la distribución del ticket es asimétrica.")
 
-    a, b = st.columns(2)
-    with a:
-        evo = df.groupby("fecha")["totaldetalle"].sum().reset_index()
-        evo["Media móvil 7d"] = evo["totaldetalle"].rolling(7, min_periods=1).mean()
-        fig = go.Figure()
-        fig.add_bar(x=evo["fecha"], y=evo["totaldetalle"], name="Venta diaria", marker_color=GOLD + "88")
-        fig.add_scatter(x=evo["fecha"], y=evo["Media móvil 7d"], name="Media móvil 7d",
-                        line=dict(color=ORANGE, width=3))
-        fig.update_layout(title="Evolución diaria de ventas")
-        st.plotly_chart(style_fig(fig), use_container_width=True)
-    with b:
-        mm = df.groupby(["anio", "mes"])["totaldetalle"].sum().reset_index()
-        mm["Mes"] = mm["mes"].map(MES_ES)
-        mm["anio"] = mm["anio"].astype(int).astype(str)
-        fig = px.line(mm, x="Mes", y="totaldetalle", color="anio", markers=True,
-                      category_orders={"Mes": list(MES_ES.values())},
-                      title="Comparativo mensual por año", labels={"totaldetalle": "Venta (UMP)"})
-        st.plotly_chart(style_fig(fig), use_container_width=True)
-        st.caption("El dataset cubre 01/2024 a 01/2025: solo enero tiene dos años para comparar.")
+    def resumen_serie(s):                                            # Calcula todas las medidas descriptivas de una serie
+        q1, q3, iqr, li, ls = tukey(s)                               # Cuartiles y límites de Tukey
+        media, desv = s.mean(), s.std()                              # Media y desviación estándar muestral
+        return pd.Series({
+            "n": len(s), "media": media, "mediana": s.median(),      # Tendencia central
+            "moda": s.round(0).mode().iloc[0],                       # Moda (valor redondeado a la unidad)
+            "desv_est": desv, "cv_pct": desv / media * 100,          # Dispersión absoluta y relativa
+            "q1": q1, "q3": q3, "iqr": iqr, "p90": s.quantile(0.9),  # Posición
+            "min": s.min(), "max": s.max(),                          # Extremos
+            "asimetria": s.skew(), "curtosis": s.kurt(),             # Forma de la distribución
+            "pct_outliers": ((s < li) | (s > ls)).mean() * 100,      # % de valores atípicos (Tukey)
+            "bigote_inf": s[s >= li].min(), "bigote_sup": s[s <= ls].max()})  # Extremos del boxplot
 
-    a, b = st.columns(2)
-    with a:
-        sub = df.groupby(["categoria", "subcategoria"])["totaldetalle"].sum().reset_index()
-        fig = px.treemap(sub, path=["categoria", "subcategoria"], values="totaldetalle",
-                         title="Venta por categoría y subcategoría", color_discrete_sequence=PALETTE)
-        st.plotly_chart(style_fig(fig, 420, False), use_container_width=True)
-    with b:
-        dw = df.groupby("dow")["totaldetalle"].sum().reindex(DOW_ORDER).reset_index()
-        fig = px.bar(dw, x="dow", y="totaldetalle", title="Venta por día de la semana",
-                     labels={"dow": "", "totaldetalle": "Venta (UMP)"}, text_auto=".3s")
-        fig.update_traces(marker_color=TEAL)
-        st.plotly_chart(style_fig(fig, 420, False), use_container_width=True)
+    tabla = pv.groupby("id_tienda")["ticket_neto"].apply(resumen_serie).unstack()  # Resumen por tienda
+    tabla.loc["TOTAL (selección)"] = resumen_serie(pv["ticket_neto"])  # Fila global
+    cols_vista = ["n", "media", "mediana", "moda", "desv_est", "cv_pct", "q1", "q3", "iqr", "p90",
+                  "min", "max", "asimetria", "curtosis", "pct_outliers"]  # Columnas visibles
+    mostrar_tabla(tabla[cols_vista].round(2))                        # Tabla de estadísticos descriptivos
 
-    st.markdown("#### Ranking de locales")
-    rk = tk.groupby("tienda").agg(Venta=("venta", "sum"), Cuentas=("idprecuenta", "nunique"),
-                                  TKP=("venta", "mean"), Personas=("personas", "sum")).reset_index()
-    rk["Venta/persona"] = rk["Venta"] / rk["Personas"].replace(0, np.nan)
-    rk["% del total"] = rk["Venta"] / rk["Venta"].sum() * 100
-    rk = rk.sort_values("Venta", ascending=False).rename(columns={"tienda": "Local"})
-    st.dataframe(rk.style.format({"Venta": "UMP {:,.0f}", "Cuentas": "{:,.0f}", "TKP": "UMP {:,.2f}",
-                                  "Personas": "{:,.0f}", "Venta/persona": "UMP {:,.2f}", "% del total": "{:.1f}%"}),
-                 use_container_width=True, hide_index=True)
+    sesgo = "positivo (cola larga a la derecha: la media supera a la mediana)" \
+        if pv["ticket_neto"].mean() > pv["ticket_neto"].median() else "nulo o negativo"
+    n_cv = int((tabla.drop(index="TOTAL (selección)")["cv_pct"] > 35).sum())  # Tiendas con CV > 35%
+    st.markdown(f"**Lectura:** sesgo {sesgo}. **{n_cv}** de {len(tabla) - 1} tiendas presentan CV > 35% "
+                "(alta heterogeneidad del ticket).")
 
-# ----------------------------------------------------------------------------
-# TAB 2 - Productos
-# ----------------------------------------------------------------------------
+    c1, c2 = st.columns(2)                                           # Dos columnas de gráficos
+    with c1:
+        tope = pv["ticket_neto"].quantile(0.99)                      # Se recorta en P99 para ver bien la forma
+        conteo, bordes = np.histogram(pv["ticket_neto"].clip(upper=tope), bins=60)  # Histograma numérico
+        centros = (bordes[:-1] + bordes[1:]) / 2                     # Punto medio de cada intervalo
+        fig = go.Figure(go.Bar(x=centros, y=conteo, marker_color=COLOR_PRIMARIO, name="Histograma"))  # Barras
+        fig.add_trace(go.Scatter(x=centros, y=conteo, mode="lines", line=dict(color=COLOR_SECUNDARIO, width=3),
+                                 name="Polígono de frecuencias"))    # Línea que une los puntos medios
+        fig.add_vline(x=pv["ticket_neto"].mean(), line_dash="dash", line_color="black", annotation_text="Media")
+        fig.add_vline(x=pv["ticket_neto"].median(), line_dash="dot", line_color="green", annotation_text="Mediana")
+        fig.update_layout(title="Distribución del ticket neto (recortada en P99)", xaxis_title="Ticket neto",
+                          yaxis_title="Precuentas")
+        st.plotly_chart(estilo(fig))                                 # Dibuja el gráfico en Streamlit
+    with c2:
+        fig = go.Figure()                                            # Boxplot construido con cuartiles precalculados
+        for t, fila in tabla.drop(index="TOTAL (selección)").iterrows():  # Una caja por tienda
+            fig.add_trace(go.Box(x=[t], q1=[fila["q1"]], median=[fila["mediana"]], q3=[fila["q3"]],
+                                 lowerfence=[fila["bigote_inf"]], upperfence=[fila["bigote_sup"]],
+                                 mean=[fila["media"]], marker_color=COLOR_PRIMARIO, showlegend=False))
+        fig.update_layout(title="Diagrama de caja por tienda (sin atípicos)", yaxis_title="Ticket neto")
+        st.plotly_chart(estilo(fig))
+
+    c3, c4 = st.columns(2)
+    with c3:
+        cv_df = tabla.drop(index="TOTAL (selección)")["cv_pct"].reset_index()  # CV por tienda
+        cv_df.columns = ["tienda", "cv"]                             # Nombres claros
+        cv_df["nivel"] = pd.cut(cv_df["cv"], [-np.inf, 15, 35, np.inf],
+                                labels=["Baja (<15%)", "Moderada (15–35%)", "Alta (>35%)"])  # Regla práctica del CV
+        fig = px.bar(cv_df, x="tienda", y="cv", color="nivel",
+                     color_discrete_map={"Baja (<15%)": "#2E8B57", "Moderada (15–35%)": COLOR_SECUNDARIO,
+                                         "Alta (>35%)": COLOR_PRIMARIO},
+                     title="Coeficiente de variación del ticket por tienda")
+        fig.add_hline(y=35, line_dash="dash", annotation_text="Umbral 35%")
+        st.plotly_chart(estilo(fig))
+    with c4:
+        bordes_f = np.unique(np.round(pv["ticket_neto"].quantile([0, .2, .4, .6, .8, .95, 1]).values, 2))  # Cortes por cuantiles
+        fr = pd.cut(pv["ticket_neto"], bins=bordes_f, include_lowest=True).value_counts().sort_index()  # Frecuencia absoluta
+        tf = pd.DataFrame({"Intervalo de ticket": fr.index.astype(str), "Frec. absoluta": fr.values})  # Tabla base
+        tf["Frec. relativa (%)"] = (tf["Frec. absoluta"] / tf["Frec. absoluta"].sum() * 100).round(2)  # Relativa
+        tf["Frec. acumulada (%)"] = tf["Frec. relativa (%)"].cumsum().round(2)  # Acumulada
+        st.markdown("**Distribución de frecuencias del ticket**")
+        mostrar_tabla(tf)
+        _, _, iqr_g, li_g, ls_g = tukey(pv["ticket_neto"])           # Límites globales de Tukey
+        st.caption(f"Método IQR (Tukey): IQR = {iqr_g:,.2f}; atípico si ticket < {li_g:,.2f} o > {ls_g:,.2f}. "
+                   "No se eliminan: se investigan y se reportan análisis con y sin ellos.")
+
+# ===================== PESTAÑA 2 · SEGMENTACIÓN, AGRUPACIÓN Y CRUCES =====================
 with tabs[1]:
-    n_top = st.slider("Cantidad de productos en el top", 5, 30, 15)
-    metrica = st.radio("Ordenar por", ["Venta (UMP)", "Unidades"], horizontal=True)
-    col = "totaldetalle" if metrica.startswith("Venta") else "cantidad"
-    top = df.groupby("producto").agg(venta=("totaldetalle", "sum"), unidades=("cantidad", "sum"),
-                                     categoria=("categoria", "first")).reset_index()
-    top = top.sort_values("venta" if col == "totaldetalle" else "unidades", ascending=False).head(n_top)
-    a, b = st.columns([1.2, 1])
-    with a:
-        fig = px.bar(top.iloc[::-1], x="venta" if col == "totaldetalle" else "unidades", y="producto",
-                     orientation="h", color="categoria", text_auto=".3s", title=f"Top {n_top} productos")
-        st.plotly_chart(style_fig(fig, 130 + 28 * n_top), use_container_width=True)
-    with b:
-        allp = df.groupby("producto")["totaldetalle"].sum().sort_values(ascending=False)
-        cum = allp.cumsum() / allp.sum() * 100
-        pareto = pd.DataFrame({"n": range(1, len(cum) + 1), "pct": cum.values})
-        n80 = int((cum <= 80).sum()) + 1
-        fig = px.area(pareto, x="n", y="pct", title="Curva de Pareto de productos",
-                      labels={"n": "N° de productos", "pct": "% venta acumulada"})
-        fig.update_traces(line_color=GOLD, fillcolor=GOLD + "33")
-        fig.add_hline(y=80, line_dash="dash", line_color=ORANGE)
-        st.plotly_chart(style_fig(fig, 130 + 28 * n_top, False), use_container_width=True)
-        st.markdown(f"<div class='note'>El 80 % de la venta se concentra en <b>{n80}</b> de "
-                    f"<b>{len(allp):,}</b> productos ({n80 / len(allp) * 100:.1f}%).</div>", unsafe_allow_html=True)
+    st.subheader("KPI 2 · Concentración del Ingreso en las 3 Categorías Líderes")
+    st.info("**Pregunta SMART:** ¿Qué porcentaje del ingreso neto de cada tienda proviene de sus 3 categorías "
+            "principales y en qué cuartil de ingreso se ubica cada tienda, para focalizar el mix de carta y las "
+            "promociones del próximo trimestre?")
+    ing_t = cat_f.groupby("id_tienda")["total_detalle_neto"].sum()   # Ingreso neto por tienda
+    top3_pct = cat_f.groupby("id_tienda")["total_detalle_neto"].apply(
+        lambda s: s.nlargest(3).sum() / s.sum() * 100)               # % del ingreso de las 3 primeras categorías
+    top_filas = cat_f.sort_values("total_detalle_neto", ascending=False).groupby("id_tienda").head(3)  # Top-3 por tienda
+    nombres_top = top_filas.groupby("id_tienda")["categoria_familia"].agg(lambda s: ", ".join(s))  # Nombres de las 3
+    seg = pd.DataFrame({"Ingreso neto": ing_t, "Participación (%)": ing_t / ing_t.sum() * 100,
+                        "Top-3 categorías (%)": top3_pct, "Categorías líderes": nombres_top})  # Tabla integrada
+    if len(ing_t) >= 4:                                              # Los cuartiles requieren al menos 4 tiendas
+        seg["Cuartil de ingreso"] = pd.qcut(ing_t.rank(method="first"), 4,
+                                            labels=["Q1 · Bajo", "Q2 · Medio-bajo", "Q3 · Medio-alto", "Q4 · Alto"])
+    else:
+        st.caption("Se necesitan ≥ 4 tiendas seleccionadas para segmentar por cuartiles.")
+    mostrar_tabla(seg.sort_values("Ingreso neto", ascending=False).round(2))  # Tabla ordenada por ingreso
 
-    st.markdown("#### Producto × local (top 10 productos)")
-    p10 = df.groupby("producto")["totaldetalle"].sum().nlargest(10).index
-    hm = df[df["producto"].isin(p10)].pivot_table(index="producto", columns="tienda",
-                                                  values="totaldetalle", aggfunc="sum", fill_value=0)
-    fig = px.imshow(hm, aspect="auto", color_continuous_scale=["#17171b", ORANGE, GOLD], text_auto=".2s")
-    st.plotly_chart(style_fig(fig, 420, False), use_container_width=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        fig = px.bar(top3_pct.reset_index(), x="id_tienda", y="total_detalle_neto",
+                     labels={"id_tienda": "Tienda", "total_detalle_neto": "% del ingreso en Top-3"},
+                     title="Concentración Top-3 de categorías por tienda", color_discrete_sequence=[COLOR_PRIMARIO])
+        st.plotly_chart(estilo(fig))
+    with c2:
+        par = tot_cat.reset_index()                                  # Diagrama de Pareto de categorías
+        par.columns = ["categoria", "ingreso"]
+        par = par.head(15)                                           # 15 categorías principales
+        par["acum"] = par["ingreso"].cumsum() / tot_cat.sum() * 100  # % acumulado sobre el total
+        fig = go.Figure(go.Bar(x=par["categoria"], y=par["ingreso"], marker_color=COLOR_PRIMARIO, name="Ingreso"))
+        fig.add_trace(go.Scatter(x=par["categoria"], y=par["acum"], yaxis="y2", mode="lines+markers",
+                                 line=dict(color=COLOR_SECUNDARIO), name="% acumulado"))
+        fig.update_layout(title="Pareto de categorías (Top 15)",
+                          yaxis2=dict(overlaying="y", side="right", range=[0, 105], title="% acumulado"))
+        st.plotly_chart(estilo(fig))
 
-# ----------------------------------------------------------------------------
-# TAB 3 - Horarios y dotación
-# ----------------------------------------------------------------------------
+    piv = cat_f.pivot_table(index="id_tienda", columns="categoria_familia", values="total_detalle_neto",
+                            aggfunc="sum", fill_value=0)             # Tabla dinámica tienda × categoría
+    piv_pct = piv.div(piv.sum(axis=1), axis=0) * 100                 # % por fila (composición del ingreso por tienda)
+    fig = px.imshow(piv_pct, aspect="auto", color_continuous_scale="Reds",
+                    labels=dict(color="% del ingreso"), title="Tabla dinámica: composición del ingreso por tienda × categoría")
+    st.plotly_chart(estilo(fig, 430))
+
+    c3, c4 = st.columns(2)
+    with c3:
+        st.markdown("**Segmentación por desviación estándar (μ ± σ) del ticket**")
+        mu, sd = pv["ticket_neto"].mean(), pv["ticket_neto"].std()   # Media y desviación del ticket
+        cortes = [-np.inf, mu - sd, mu, mu + sd, mu + 2 * sd, np.inf]  # Fronteras de los segmentos
+        etiquetas = ["Crítico (< μ−1σ)", "Riesgo [μ−1σ, μ)", "Esperado [μ, μ+1σ)",
+                     "Alta demanda [μ+1σ, μ+2σ)", "Saturado (≥ μ+2σ)"]  # Nombres diagnósticos
+        sg = pd.cut(pv["ticket_neto"], bins=cortes, labels=etiquetas, right=False).value_counts().reindex(etiquetas)
+        sg = pd.DataFrame({"Segmento": sg.index, "Precuentas": sg.values,
+                           "%": (sg.values / sg.sum() * 100).round(2)})  # Tabla de resultados
+        mostrar_tabla(sg)
+        st.caption("Como el ticket no puede ser negativo, el segmento 'Crítico' puede quedar vacío (límite natural 0).")
+    with c4:
+        st.markdown("**Rangos personalizados de ticket**")
+        txt = st.text_input("Límites separados por coma", "0,5,10,20,40,80")  # El usuario define sus propios cortes
+        try:
+            lims = sorted(set(float(x) for x in txt.split(",") if x.strip()))  # Convierte el texto a números únicos ordenados
+            rp = pd.cut(pv["ticket_neto"], bins=lims + [np.inf], right=False).value_counts().sort_index()
+            rp = pd.DataFrame({"Rango": rp.index.astype(str), "Precuentas": rp.values,
+                               "%": (rp.values / rp.sum() * 100).round(2)})
+            mostrar_tabla(rp)
+        except ValueError:
+            st.warning("Escribe números separados por coma, por ejemplo: 0,5,10,20")
+
+    st.markdown("**Tabla cruzada (cross-tabulation): tienda × precuentas con descuento**")
+    ct = pd.crosstab(pre_f["id_tienda"], pre_f["tiene_descuento"].map({True: "Con descuento", False: "Sin descuento"}),
+                     margins=True, margins_name="Total")             # Frecuencias absolutas con totales
+    ct_pct = (pd.crosstab(pre_f["id_tienda"], pre_f["tiene_descuento"].map({True: "Con descuento", False: "Sin descuento"}),
+                          normalize="index") * 100).round(2)         # % por fila
+    cc1, cc2 = st.columns(2)
+    with cc1:
+        mostrar_tabla(ct)
+    with cc2:
+        mostrar_tabla(ct_pct.add_suffix(" (%)"))
+    ing_td = pre_f.pivot_table(index="id_tienda", columns="tipo_dia", values="ticket_neto", aggfunc="sum")  # Agrupación múltiple
+    fig = px.bar(ing_td.reset_index().melt(id_vars="id_tienda", var_name="Tipo de día", value_name="Ingreso neto"),
+                 x="id_tienda", y="Ingreso neto", color="Tipo de día", barmode="group",
+                 color_discrete_sequence=[COLOR_PRIMARIO, COLOR_SECUNDARIO],
+                 title="Agrupación múltiple: ingreso neto por tienda y tipo de día")
+    st.plotly_chart(estilo(fig))
+
+# ===================== PESTAÑA 3 · KPI CON FICHA TÉCNICA Y SEMÁFORO =====================
 with tabs[2]:
-    a, b = st.columns(2)
-    with a:
-        th = tk.dropna(subset=["hora"]).groupby("hora").agg(TKP=("venta", "mean"), Cuentas=("idprecuenta", "nunique")).reset_index()
-        fig = go.Figure()
-        fig.add_bar(x=th["hora"], y=th["Cuentas"], name="Cuentas", marker_color=GOLD + "77", yaxis="y")
-        fig.add_scatter(x=th["hora"], y=th["TKP"], name="TKP (UMP)", line=dict(color=TEAL, width=3), yaxis="y2")
-        fig.update_layout(title="Cuentas y ticket promedio por hora", xaxis_title="Hora del día",
-                          yaxis=dict(title="Cuentas"), yaxis2=dict(title="TKP", overlaying="y", side="right", showgrid=False))
-        st.plotly_chart(style_fig(fig), use_container_width=True)
-    with b:
-        dp = tk.groupby("daypart", observed=True).agg(Venta=("venta", "sum"), TKP=("venta", "mean")).reindex(DAYPART_ORDER).reset_index()
-        fig = px.bar(dp, x="daypart", y="Venta", text_auto=".3s", title="Venta por franja del día (daypart)",
-                     labels={"daypart": ""})
-        fig.update_traces(marker_color=ORANGE)
-        st.plotly_chart(style_fig(fig, 380, False), use_container_width=True)
+    st.subheader("KPI 3 · Tasa de Anulación Posventa (%)")
+    pregunta3 = (f"¿Qué porcentaje de las líneas de pedido de cada tienda corresponde a anulaciones (cantidad < 0) "
+                 f"cada mes y qué tiendas superan la meta de {meta_anul:.1f}%, para activar una auditoría de "
+                 "cajeros y procedimientos de anulación durante el mes siguiente?")
+    st.info("**Pregunta SMART:** " + pregunta3)
+    with st.expander("📋 Ficha técnica estándar del KPI (The KPI Institute)", expanded=False):
+        ficha = pd.DataFrame([
+            ("1. Identificación", "ID del KPI", "KPI-OPE-003"),
+            ("1. Identificación", "Nombre del KPI", "% Tasa de Anulación Posventa"),
+            ("2. Definición y Uso", "Definición conceptual", "Porcentaje de líneas de pedido con cantidad negativa sobre el total de líneas."),
+            ("2. Definición y Uso", "Propósito estratégico", "Detectar fuga de ingresos y riesgo operativo en caja."),
+            ("2. Definición y Uso", "Pregunta clave (KPQ) – SMART", pregunta3),
+            ("3. Métodos de cálculo", "Fórmula matemática", "(Líneas con cantidad < 0 / Total de líneas) × 100"),
+            ("3. Métodos de cálculo", "Unidad de medida", "Porcentaje (%)"),
+            ("4. Enfoque e impacto", "Tipo de indicador", "Lagging (histórico) / Outcome"),
+            ("4. Enfoque e impacto", "Perspectiva BSC", "Procesos internos"),
+            ("5. Perfil de datos", "Fuente de origen", "dataset_pos_silver.parquet · columna es_anulacion"),
+            ("5. Perfil de datos", "Frecuencia de reporte", "Mensual"),
+            ("5. Perfil de datos", "Custodio del dato", "Analista de datos / administrador del POS"),
+            ("6. Metas y rangos", "Meta objetivo", f"≤ {meta_anul:.1f}%"),
+            ("6. Metas y rangos", "Semáforo (R/A/V)",
+             f"Verde ≤ {meta_anul:.1f}% · Amarillo hasta {meta_anul * 1.5:.1f}% · Rojo > {meta_anul * 1.5:.1f}%"),
+            ("7. Gobernanza", "Dueño del KPI (owner)", "Gerente de Operaciones"),
+        ], columns=["Sección", "Campo técnico", "Especificación / contenido"])
+        mostrar_tabla(ficha)
 
-    st.markdown("#### Mapa de calor: cuentas promedio por hora y día de la semana")
-    base = tk.dropna(subset=["hora"]).groupby(["tienda", "fecha", "dow", "hora"]).agg(
-        cuentas=("idprecuenta", "nunique"), venta=("venta", "sum")).reset_index()
-    prom = base.groupby(["tienda", "dow", "hora"]).agg(cuentas=("cuentas", "mean"), venta=("venta", "mean")).reset_index()
-    vista = st.radio("Medida", ["Cuentas por hora", "Venta por hora (UMP)"], horizontal=True)
-    mcol = "cuentas" if vista.startswith("Cuentas") else "venta"
-    pv = prom.groupby(["dow", "hora"])[mcol].sum().reset_index().pivot(index="dow", columns="hora", values=mcol)
-    pv = pv.reindex(DOW_ORDER)
-    fig = px.imshow(pv, aspect="auto", color_continuous_scale=["#111114", ORANGE, GOLD],
-                    labels=dict(x="Hora", y="", color=""))
-    st.plotly_chart(style_fig(fig, 340, False), use_container_width=True)
+    por_t = por_mes_an.groupby("id_tienda")[["lineas", "anulaciones", "monto_anulado"]].sum()  # SUM por tienda
+    por_t["tasa_pct"] = por_t["anulaciones"] / por_t["lineas"] * 100  # Tasa de anulación
+    por_t["estado"] = por_t["tasa_pct"].apply(lambda v: estado_semaforo(v, meta_anul))  # Semáforo
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        colores = por_t["estado"].map(lambda e: "#2E8B57" if "🟢" in e else ("#E0A100" if "🟡" in e else "#B00020"))
+        fig = go.Figure(go.Bar(x=por_t.index, y=por_t["tasa_pct"], marker_color=colores))
+        fig.add_hline(y=meta_anul, line_dash="dash", annotation_text=f"Meta {meta_anul:.1f}%")
+        fig.update_layout(title="Tasa de anulación por tienda (semáforo)", yaxis_title="% de líneas anuladas")
+        st.plotly_chart(estilo(fig))
+    with c2:
+        mostrar_tabla(por_t.rename(columns={"lineas": "Líneas", "anulaciones": "Anulaciones",
+                                            "monto_anulado": "Monto anulado", "tasa_pct": "Tasa %",
+                                            "estado": "Estado"}).round(2))
+    mm = por_mes_an.assign(tasa=por_mes_an["anulaciones"] / por_mes_an["lineas"] * 100)  # Tasa por tienda-mes
+    hm = mm.pivot(index="id_tienda", columns="mes", values="tasa")   # Matriz tienda × mes
+    hm.columns = [c.strftime("%Y-%m") for c in hm.columns]           # Etiquetas legibles de mes
+    fig = px.imshow(hm, aspect="auto", color_continuous_scale="YlOrRd", labels=dict(color="Tasa %"),
+                    title="Mapa de calor de la tasa de anulación (tienda × mes)")
+    st.plotly_chart(estilo(fig, 360))
+    st.markdown("**Diagnóstico por cajero (Top 10 con mayor tasa)**")
+    min_l = st.number_input("Mínimo de líneas por cajero para ser evaluado", 50, 5000, 500, 50)  # Evita tasas inestables
+    cj = por_cajero_an[por_cajero_an["lineas"] >= min_l].copy()      # Cajeros con volumen suficiente
+    cj["tasa_pct"] = cj["anulaciones"] / cj["lineas"] * 100          # Tasa por cajero
+    cj["estado"] = cj["tasa_pct"].apply(lambda v: estado_semaforo(v, meta_anul))  # Semáforo
+    mostrar_tabla(cj.sort_values("tasa_pct", ascending=False).head(10).round(2))  # Top 10
 
-    st.markdown("#### Horas pico / valle y dotación sugerida (OA4)")
-    cA, cB, cC = st.columns([1, 1, 1])
-    loc_sel = cA.selectbox("Local", sorted(sel_loc))
-    dia_sel = cB.selectbox("Día", DOW_ORDER, index=4)
-    cap = cC.slider("Cuentas que atiende 1 mozo por hora", 2, 20, 8,
-                    help="Parámetro a calibrar con el SME / jefes de local.")
-    x = prom[(prom["tienda"] == loc_sel) & (prom["dow"] == dia_sel)].sort_values("hora").copy()
-    if x.empty:
-        st.info("Sin datos para ese local y día.")
-    else:
-        q75, q25 = x["cuentas"].quantile(.75), x["cuentas"].quantile(.25)
-        x["Tipo"] = np.where(x["cuentas"] >= q75, "Pico", np.where(x["cuentas"] <= q25, "Valle", "Normal"))
-        x["Mozos sugeridos"] = np.ceil(x["cuentas"] / cap).astype(int)
-        fig = px.bar(x, x="hora", y="cuentas", color="Tipo", title=f"{loc_sel} · {dia_sel}",
-                     color_discrete_map={"Pico": ORANGE, "Normal": GOLD + "99", "Valle": TEAL},
-                     labels={"cuentas": "Cuentas promedio", "hora": "Hora"})
-        st.plotly_chart(style_fig(fig, 340), use_container_width=True)
-        t = x[["hora", "cuentas", "venta", "Tipo", "Mozos sugeridos"]].rename(
-            columns={"hora": "Hora", "cuentas": "Cuentas prom.", "venta": "Venta prom. (UMP)"})
-        st.dataframe(t.style.format({"Hora": "{:.0f}:00", "Cuentas prom.": "{:.1f}", "Venta prom. (UMP)": "{:,.0f}"}),
-                     use_container_width=True, hide_index=True)
-
-# ----------------------------------------------------------------------------
-# TAB 4 - Promociones y descuentos
-# ----------------------------------------------------------------------------
+# ===================== PESTAÑA 4 · AGREGACIÓN TEMPORAL Y CRECIMIENTO =====================
 with tabs[3]:
-    a, b = st.columns(2)
-    with a:
-        pr = df.groupby("con_promo").agg(Venta=("totaldetalle", "sum"), Lineas=("totaldetalle", "size"),
-                                         Desc=("descuento_total", "sum")).reset_index()
-        pr["Grupo"] = pr["con_promo"].map({True: "Con promoción", False: "Sin promoción"})
-        fig = px.pie(pr, names="Grupo", values="Venta", hole=.55, title="Venta con vs. sin promoción",
-                     color="Grupo", color_discrete_map={"Con promoción": ORANGE, "Sin promoción": GOLD})
-        st.plotly_chart(style_fig(fig), use_container_width=True)
-    with b:
-        dc = df.groupby("categoria").agg(desc=("descuento_total", "sum"),
-                                         bruto=("precio", lambda s: 0)).reset_index()
-        dc["bruto"] = df.assign(b=df["cantidad"] * df["precio"]).groupby("categoria")["b"].sum().values
-        dc["% desc."] = dc["desc"] / dc["bruto"].replace(0, np.nan) * 100
-        dc = dc.sort_values("% desc.", ascending=False)
-        fig = px.bar(dc, x="categoria", y="% desc.", text_auto=".1f", title="% de descuento por categoría",
-                     labels={"categoria": ""})
-        fig.update_traces(marker_color=PURPLE)
-        st.plotly_chart(style_fig(fig, 380, False), use_container_width=True)
+    st.subheader("KPI 4 · Crecimiento Mensual del Ingreso Neto (%)")
+    st.info(f"**Pregunta SMART:** ¿Cuál es la variación porcentual mensual del ingreso neto por tienda y cuáles "
+            f"registran caídas superiores al {umbral_caida}% en meses completos, para reasignar las acciones "
+            "comerciales y de dotación del siguiente mes?")
+    ing_tm = (pre_f.groupby(["id_tienda", "mes"])
+                   .agg(ingreso_neto=("ticket_neto", "sum"), precuentas=("id_precuenta", "count"),
+                        ticket_prom=("ticket_neto", "mean")).reset_index())  # SUM, COUNT y AVG por tienda-mes
+    piv_i = ing_tm.pivot(index="mes", columns="id_tienda", values="ingreso_neto").sort_index()  # mes × tienda
+    mask_comp = completo.reindex(piv_i.index).fillna(False).astype(bool)  # Bandera de mes completo alineada
+    piv_ok = piv_i.copy()
+    piv_ok.loc[~mask_comp, :] = np.nan                               # Meses parciales no se comparan
+    mom = ((piv_ok / piv_ok.shift(1) - 1) * 100).replace([np.inf, -np.inf], np.nan)  # Variación mensual %
 
-    if df["con_promo"].any():
-        pp = df[df["con_promo"]].groupby("idpromocion").agg(
-            Venta=("totaldetalle", "sum"), Descuento=("descuento_total", "sum"),
-            Unidades=("cantidad", "sum"), Cuentas=("idprecuenta", "nunique")).reset_index()
-        pp = pp.sort_values("Venta", ascending=False).head(15)
-        st.markdown("#### Top promociones (por código)")
-        st.dataframe(pp.style.format({"Venta": "UMP {:,.0f}", "Descuento": "UMP {:,.0f}", "Unidades": "{:,.0f}",
-                                      "Cuentas": "{:,.0f}"}), use_container_width=True, hide_index=True)
-        tkp_p = df[df["con_promo"]].groupby("idprecuenta")["totaldetalle"].sum().mean()
-        tkp_n = df[~df["con_promo"]].groupby("idprecuenta")["totaldetalle"].sum().mean()
-        st.markdown(f"<div class='note'>TKP de cuentas con promoción: <b>UMP {tkp_p:,.2f}</b> · "
-                    f"sin promoción: <b>UMP {tkp_n:,.2f}</b> (referencial, no ajustado por mix).</div>",
-                    unsafe_allow_html=True)
-    else:
-        st.info("No se detectaron registros con idpromocion en el filtro actual.")
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        tot_plot = piv_i.sum(axis=1)                                 # Ingreso total por mes (incluye parciales)
+        colores = [COLOR_PRIMARIO if mask_comp.loc[m] else COLOR_NEUTRO for m in tot_plot.index]  # Gris = parcial
+        fig = go.Figure(go.Bar(x=[m.strftime("%Y-%m") for m in tot_plot.index], y=tot_plot.values,
+                               marker_color=colores))
+        fig.update_layout(title="Ingreso neto mensual total (gris = mes parcial)", yaxis_title="Ingreso neto")
+        st.plotly_chart(estilo(fig))
+    with c2:
+        d_tab = pd.DataFrame({"Días con datos": dias_datos, "Días del mes": dias_datos.index.days_in_month,
+                              "Mes completo": completo})             # Control de completitud
+        d_tab.index = d_tab.index.strftime("%Y-%m")
+        mostrar_tabla(d_tab)
 
-    st.markdown("#### Rechazos")
-    rej = data[data["rechazado"] & data["tienda"].isin(sel_loc) & (data["fecha"] >= d0) & (data["fecha"] <= d1)]
-    if rej.empty:
-        st.caption("No hay líneas rechazadas en el período.")
-    else:
-        r1, r2 = st.columns(2)
-        r1.metric("Líneas rechazadas", f"{len(rej):,}", f"{len(rej) / max(len(data), 1) * 100:.2f}% del total")
-        r2.metric("Importe rechazado", soles(rej["totaldetalle"].sum()))
-        mt = rej.groupby("idmotivosrechazos").size().sort_values(ascending=False).head(10).reset_index(name="líneas")
-        fig = px.bar(mt, x="idmotivosrechazos", y="líneas", title="Motivos de rechazo más frecuentes",
-                     labels={"idmotivosrechazos": "Motivo"})
-        fig.update_traces(marker_color=ORANGE)
-        st.plotly_chart(style_fig(fig, 320, False), use_container_width=True)
+    hm = mom.T                                                       # tienda × mes
+    hm.columns = [c.strftime("%Y-%m") for c in hm.columns]
+    fig = px.imshow(hm, aspect="auto", color_continuous_scale="RdYlGn", color_continuous_midpoint=0,
+                    labels=dict(color="MoM %"), title="Variación mensual del ingreso neto por tienda (%)")
+    st.plotly_chart(estilo(fig, 360))
 
-# ----------------------------------------------------------------------------
-# TAB 5 - Pronóstico base
-# ----------------------------------------------------------------------------
+    caidas = mom.stack().reset_index()                               # Formato largo (se descartan NaN)
+    caidas.columns = ["mes", "tienda", "variacion_pct"]
+    caidas = caidas[caidas["variacion_pct"] < -umbral_caida].sort_values("variacion_pct")  # Solo caídas relevantes
+    caidas["mes"] = caidas["mes"].dt.strftime("%Y-%m")
+    st.markdown(f"**Alertas: tienda-mes con caída mayor al {umbral_caida}%** ({len(caidas)} casos)")
+    mostrar_tabla(caidas.round(2))
+
+    st.markdown("**Agregación por tienda (SUM · COUNT · AVG · GROUP BY)**")
+    ag = pre_f.groupby("id_tienda").agg(ingreso_neto=("ticket_neto", "sum"), precuentas=("id_precuenta", "count"),
+                                        ticket_prom=("ticket_neto", "mean"),
+                                        comensales=("comensales", "sum")).reset_index()  # Cuatro agregaciones
+    ag["ingreso_por_comensal"] = ag["ingreso_neto"] / ag["comensales"].replace(0, np.nan)  # Ratio derivado
+    c3, c4 = st.columns(2)
+    with c3:
+        mostrar_tabla(ag.round(2))
+    with c4:
+        fig = px.bar(ag.sort_values("ingreso_neto"), x="ingreso_neto", y="id_tienda", orientation="h",
+                     color_discrete_sequence=[COLOR_PRIMARIO], title="Ingreso neto acumulado por tienda")
+        st.plotly_chart(estilo(fig))
+
+# ===================== PESTAÑA 5 · CORRELACIÓN VS CAUSALIDAD =====================
 with tabs[4]:
-    st.markdown("<div class='note'>Línea base para OA3: promedio de las últimas <i>N</i> semanas para el mismo día de "
-                "la semana. Sirve como referencia contra la cual comparar los modelos posteriores "
-                "(Prophet / gradient boosting). No considera feriados.</div>", unsafe_allow_html=True)
-    st.write("")
-    f1, f2, f3 = st.columns(3)
-    loc_f = f1.selectbox("Local a pronosticar", sorted(sel_loc), key="floc")
-    n_sem = f2.slider("Semanas de historia", 2, 8, 4)
-    horiz = f3.slider("Horizonte (días)", 1, 7, 3)
-
-    s_all = df[df["tienda"] == loc_f].groupby("fecha")["totaldetalle"].sum().sort_index()
-    s = s_all[s_all > 0]  # solo días con ventas: un día sin registros no es una venta de cero
-    if len(s) < 14:
-        st.info("Se necesitan al menos 14 días con ventas para este local con los filtros actuales.")
+    st.subheader("KPI 5 · Correlación (Spearman) entre Comensales y Ticket Neto")
+    st.info("**Pregunta SMART:** ¿Qué intensidad tiene la correlación monótona entre el número de comensales y el "
+            "ticket neto por precuenta en el periodo filtrado y supera |ρ| = 0.50 (moderadamente fuerte), para "
+            "justificar combos o promociones por tamaño de mesa en el próximo trimestre?")
+    if "spearman_m" not in cr:
+        st.warning("No hay suficientes precuentas válidas para calcular correlaciones.")
     else:
-        last_day = s.index.max()
-        win_ini = last_day - pd.Timedelta(days=41)
-        n_win = int((s.index >= win_ini).sum())
-        if n_win < 30:
-            st.warning(f"{loc_f} tiene ventas en solo {n_win} de los últimos 42 días (hasta el "
-                       f"{last_day:%d/%m/%Y}). Con tan poca cobertura el pronóstico no es confiable: revisa las "
-                       f"fechas del CSV, los filtros de la barra lateral y la tabla de cobertura en "
-                       f"'Calidad de datos'.")
-
-        def pred_for(day, hist):
-            same = hist[(hist.index < day) & (hist.index.dayofweek == day.dayofweek)].tail(n_sem)
-            return same.mean() if len(same) else np.nan
-
-        fut = [last_day + pd.Timedelta(days=i) for i in range(1, horiz + 1)]
-        fc = pd.Series([pred_for(d, s) for d in fut], index=fut)
-        back_days = s.index[-14:]
-        bt = pd.DataFrame({"real": s.loc[back_days], "pred": [pred_for(d, s) for d in back_days]}).dropna()
-        mape = (abs(bt["real"] - bt["pred"]) / bt["real"]).mean() * 100 if len(bt) else np.nan
-
-        m1, m2 = st.columns(2)
-        m1.metric("MAPE línea base (últimos 14 días con ventas)", f"{mape:.1f}%" if not pd.isna(mape) else "n/d",
-                  help="Meta del proyecto: ≤ 15 % por local y día")
-        m2.metric("Meta de negocio (OA3)", "≤ 15%")
-
-        fig = go.Figure()
-        hist = s[s.index >= win_ini]
-        fig.add_scatter(x=hist.index, y=hist.values, name="Real", mode="lines+markers",
-                        line=dict(color=GOLD, width=2), marker=dict(size=5))
-        fig.add_scatter(x=bt.index, y=bt["pred"], name="Backtest", line=dict(color=TEAL, dash="dot"))
-        fig.add_scatter(x=fc.index, y=fc.values, name="Pronóstico", mode="lines+markers",
-                        line=dict(color=ORANGE, width=3), marker=dict(size=9))
-        fig.update_layout(title=f"{loc_f}: venta diaria real vs. pronóstico base")
-        st.plotly_chart(style_fig(fig, 400), use_container_width=True)
-        out = pd.DataFrame({"Fecha": fc.index.strftime("%d/%m/%Y"),
-                            "Día": [DOW_ES[d.dayofweek] for d in fc.index],
-                            "Venta pronosticada (UMP)": fc.values.round(0)})
-        st.dataframe(out, use_container_width=True, hide_index=True)
-
-    with st.expander(f"Diagnóstico: días con ventas por mes · {loc_f}"):
-        if s_all.empty:
-            st.write("Sin datos.")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Pearson (r) · lineal", f"{cr['pearson_r']:.3f}", f"{fuerza_correlacion(cr['pearson_r'])} · {fmt_p(cr['pearson_p'])}", delta_color="off")
+        m2.metric("Spearman (ρ) · monótona", f"{cr['spearman_rho']:.3f}", f"{fuerza_correlacion(cr['spearman_rho'])} · {fmt_p(cr['spearman_p'])}", delta_color="off")
+        m3.metric("Kendall (τ) · muestra 20 mil", f"{cr['kendall_tau']:.3f}", f"{fuerza_correlacion(cr['kendall_tau'])} · {fmt_p(cr['kendall_p'])}", delta_color="off")
+        st.caption(f"Base: {cr['n']:,} precuentas válidas. Con tantos registros el p-valor será casi siempre ≈ 0: "
+                   "la decisión debe apoyarse en la magnitud del coeficiente, no solo en la significancia.")
+        dif = abs(cr["pearson_r"] - cr["spearman_rho"])              # Diferencia entre coeficientes
+        if dif > 0.10:
+            st.warning(f"Pearson y Spearman difieren en {dif:.2f}: hay sensibilidad a valores atípicos o relación no lineal. "
+                       f"Pearson sin atípicos (Tukey) = {cr['pearson_sin_outliers']:.3f}.")
         else:
-            dm = s_all[s_all > 0].groupby(s_all[s_all > 0].index.to_period("M")).agg(["count", "sum"])
-            dm.index = dm.index.astype(str)
-            dm.columns = ["Días con ventas", "Venta (UMP)"]
-            st.dataframe(dm.style.format({"Venta (UMP)": "{:,.0f}"}), use_container_width=True)
-            st.caption(f"Primer día: {s_all.index.min():%d/%m/%Y} · último día: {s_all.index.max():%d/%m/%Y}")
+            st.success(f"Pearson y Spearman son coherentes (diferencia {dif:.2f}). "
+                       f"Pearson sin atípicos = {cr['pearson_sin_outliers']:.3f}.")
 
-# ----------------------------------------------------------------------------
-# TAB 6 - Calidad de datos
-# ----------------------------------------------------------------------------
+        c1, c2 = st.columns(2)
+        with c1:
+            metodo = st.radio("Matriz de correlación", ["Pearson", "Spearman", "Kendall (muestra)"], horizontal=True)
+            mat = {"Pearson": cr["pearson_m"], "Spearman": cr["spearman_m"], "Kendall (muestra)": cr["kendall_m"]}[metodo]
+            fig_h, ax = plt.subplots(figsize=(6, 4.6))               # Figura de matplotlib
+            sns.heatmap(mat, annot=True, fmt=".2f", cmap="RdBu_r", vmin=-1, vmax=1, square=True,
+                        linewidths=0.5, ax=ax)                       # Mapa de calor seaborn
+            ax.set_title(f"Matriz de correlación · {metodo}")
+            st.pyplot(fig_h)
+            plt.close(fig_h)                                         # Libera memoria de la figura
+        with c2:
+            ms = cr["muestra_scatter"]                               # Muestra de 5 mil puntos
+            fig = px.scatter(ms, x="comensales", y="ticket_neto", opacity=0.35,
+                             color_discrete_sequence=[COLOR_PRIMARIO],
+                             title="Comensales vs ticket neto (muestra de 5 000)")
+            pend, inter = np.polyfit(ms["comensales"], ms["ticket_neto"], 1)  # Recta de mínimos cuadrados
+            xs = np.array([ms["comensales"].min(), ms["comensales"].max()])
+            fig.add_trace(go.Scatter(x=xs, y=pend * xs + inter, mode="lines", name="Tendencia lineal",
+                                     line=dict(color=COLOR_SECUNDARIO, width=3)))
+            st.plotly_chart(estilo(fig, 420))
+
+        st.markdown("**Control de variables de confusión: Spearman dentro de cada tienda**")
+        pt = cr["por_tienda"].reset_index()
+        pt.columns = ["tienda", "rho"]
+        fig = px.bar(pt, x="tienda", y="rho", color_discrete_sequence=[COLOR_PRIMARIO])
+        fig.add_hline(y=0.5, line_dash="dash", annotation_text="ρ = 0.50")
+        fig.update_layout(yaxis_range=[-1, 1], title="Estratificación por tienda: ¿la relación se mantiene?")
+        st.plotly_chart(estilo(fig, 320))
+        st.warning("**Correlación ≠ causalidad.** Más comensales se asocia con mayor ticket, pero no prueba que "
+                   "agregar personas lo cause: la hora, el tipo de día o la tienda pueden actuar como tercer factor. "
+                   "Para afirmar causalidad se requiere secuencia temporal, mecanismo plausible y un experimento A/B.")
+        st.markdown("**Escala estándar de interpretación (valor absoluto)**")
+        mostrar_tabla(pd.DataFrame({
+            "Rango |coeficiente|": ["0.00", "0.01 – 0.29", "0.30 – 0.49", "0.50 – 0.69", "0.70 – 0.99", "1.00"],
+            "Fuerza": ["Nula", "Débil", "Moderada", "Moderadamente fuerte", "Fuerte / Alta", "Perfecta"],
+            "Nota": ["Independencia", "Tendencia sutil", "Relación clara", "Patrón evidente",
+                     "Una variable predice a la otra", "Rara en datos reales"]}))
+        st.caption("Advertencias: el signo no resta fuerza; Kendall suele dar valores menores que Pearson/Spearman; "
+                   "la exigencia del umbral depende de la disciplina.")
+
+# ===================== PESTAÑA 6 · PRUEBAS DE HIPÓTESIS E INFERENCIA =====================
 with tabs[5]:
-    st.markdown("Matriz de verificación de calidad (sección 4.4 del informe), calculada sobre **todo el CSV** cargado.")
-    n = len(data)
-    key = [c for c in ["idprecuenta", "nroorden", "idarticulos", "fechaproceso", "horapedido", "cantidad", "totaldetalle"] if c in data.columns]
-    dup = int(data.duplicated(subset=key).sum())
-    f_ok = data["fecha"].notna().mean() * 100
-    calc = (data["cantidad"] * data["precio"] - data["descuento_total"].fillna(0))
-    recon = ((calc - data["totaldetalle"]).abs() <= 0.05)
-    recon_pct = recon[data["totaldetalle"].notna()].mean() * 100
-    q1, q3 = data["totaldetalle"].quantile([.25, .75])
-    lim = q3 + 3 * (q3 - q1)
-    outl = int((data["totaldetalle"] > lim).sum())
-    neg = int((data["cantidad"] < 0).sum())
-    sin_hora = int(data["hora"].isna().sum())
-
-    r = pd.DataFrame([
-        ("Valores faltantes", "Campos clave con nulos", f"{data[['idprecuenta','idtienda','fecha','producto','totaldetalle']].isna().any(axis=1).mean() * 100:.2f}% de filas"),
-        ("Registros duplicados", "Cantidad y %", f"{dup:,} ({dup / n * 100:.2f}%) · meta < 1%"),
-        ("Fechas válidas", "% de fechas interpretables", f"{f_ok:.2f}%"),
-        ("Fechas día↔mes intercambiadas", "Corregidas automáticamente", f"{data.attrs.get('fix_n', 0)} fechas únicas · {data.attrs.get('fix_rows', 0):,} filas"),
-        ("Reconciliación de importes", "cantidad×precio − descuento ≈ totaldetalle", f"{recon_pct:.2f}% cumple"),
-        ("Valores atípicos", f"totaldetalle > Q3 + 3·IQR (UMP {lim:,.0f})", f"{outl:,} casos"),
-        ("Cantidades negativas", "cantidad < 0", f"{neg:,} casos"),
-        ("Hora no interpretable", "HoraPedido / HoraPrecuenta", f"{sin_hora:,} filas"),
-    ], columns=["Prueba", "Indicador", "Resultado"])
-    st.dataframe(r, use_container_width=True, hide_index=True)
-
-    st.markdown("#### % de nulos por campo")
-    nul = (data.isna().mean() * 100).sort_values(ascending=False)
-    nul = nul[nul > 0].reset_index()
-    nul.columns = ["Campo", "% nulos"]
-    if nul.empty:
-        st.success("Ningún campo presenta valores nulos.")
+    st.subheader("KPI 6 · Brecha Porcentual de Ticket Neto: Sábado y Domingo vs Lunes a Viernes")
+    st.info(f"**Pregunta SMART:** ¿Difiere significativamente (α = {alpha}) el ticket neto promedio entre sábado–domingo "
+            f"y lunes–viernes y cuál es la brecha porcentual con su IC al {conf:.0%}, para decidir el próximo "
+            "trimestre una política de dotación y promociones diferenciada por tipo de día?")
+    st.caption("H₀: μ(Sáb–Dom) = μ(Lun–Vie) · H₁: μ(Sáb–Dom) ≠ μ(Lun–Vie). Prueba bilateral por defecto.")
+    if not res_b:
+        st.warning("Se necesitan precuentas en ambos grupos de días para comparar.")
     else:
-        fig = px.bar(nul.head(20), x="% nulos", y="Campo", orientation="h", text_auto=".1f")
-        fig.update_traces(marker_color=GOLD)
-        st.plotly_chart(style_fig(fig, 120 + 24 * min(len(nul), 20), False), use_container_width=True)
+        r = res_b
+        a1, a2, a3, a4 = st.columns(4)
+        a1.metric("Ticket medio Sáb–Dom", f"{r['media_a']:,.2f}", f"n = {r['n_a']:,}", delta_color="off")
+        a2.metric("Ticket medio Lun–Vie", f"{r['media_b']:,.2f}", f"n = {r['n_b']:,}", delta_color="off")
+        a3.metric("Brecha", f"{r['brecha_pct']:+.2f}%", f"d de Cohen = {r['d']:.3f} ({etiqueta_efecto(r['d'])})", delta_color="off")
+        a4.metric("t de Welch", f"{r['t']:.2f}", fmt_p(r["p"]), delta_color="off")
+        sig = r["p"] <= alpha                                        # ¿Se rechaza H0?
+        dire = "mayor" if r["dif"] > 0 else "menor"                  # Dirección del efecto
+        st.markdown(
+            f"**Redacción del informe:** {'Existe' if sig else 'No existe'} evidencia estadísticamente significativa "
+            f"{'para rechazar' if sig else 'para rechazar'} H₀ (t({r['gl']:.0f}) = {r['t']:.2f}, {fmt_p(r['p'])}, α = {alpha}). "
+            f"La diferencia de medias es {r['dif']:+.2f} (IC {conf:.0%}: {r['lo']:+.2f} a {r['hi']:+.2f}); el ticket de "
+            f"sábado y domingo es {dire} que el de lunes a viernes. Mann-Whitney (robusto a atípicos): {fmt_p(r['p_u'])}.")
+        if sig and etiqueta_efecto(r["d"]) in ("Trivial", "Pequeño"):
+            st.warning("Paradoja de Big Data: la diferencia es estadísticamente significativa pero el efecto es "
+                       f"{etiqueta_efecto(r['d']).lower()}. Evalúa su relevancia práctica antes de decidir.")
+        fig = go.Figure()
+        for nombre, (m_, lo_, hi_) in [("Sábado y Domingo", r["ic_a"]), ("Lunes a Viernes", r["ic_b"])]:
+            fig.add_trace(go.Bar(x=[nombre], y=[m_], error_y=dict(type="data", array=[hi_ - m_], arrayminus=[m_ - lo_]),
+                                 marker_color=COLOR_PRIMARIO if nombre.startswith("S") else COLOR_SECUNDARIO,
+                                 name=nombre))
+        fig.update_layout(title=f"Ticket neto medio con IC {conf:.0%}", yaxis_title="Ticket neto", showlegend=False)
+        st.plotly_chart(estilo(fig, 340))
 
-    st.markdown("#### Cobertura temporal (oportunidad)")
-    cov = data.groupby(["tienda", "fecha"]).size().reset_index(name="n")
-    allr = pd.date_range(data["fecha"].min(), data["fecha"].max())
-    gaps = []
-    for tnd, g in cov.groupby("tienda"):
-        miss = len(allr.difference(g["fecha"]))
-        gaps.append((tnd, g["fecha"].nunique(), miss))
-    gp = pd.DataFrame(gaps, columns=["Local", "Días con datos", "Días sin registros"])
-    st.dataframe(gp, use_container_width=True, hide_index=True)
+    st.markdown("---")
+    st.markdown("### Prueba t de una muestra: ticket vs valor de referencia")
+    x1 = pv["ticket_neto"].values                                    # Ticket de todas las cuentas válidas
+    ref = st.number_input("Valor de referencia (ticket objetivo)", value=float(round(x1.mean() * 1.05, 2)), step=0.1)
+    alt = st.radio("Tipo de prueba", ["Bilateral (≠)", "Unilateral izquierda (<)", "Unilateral derecha (>)"], horizontal=True)
+    alt_map = {"Bilateral (≠)": "two-sided", "Unilateral izquierda (<)": "less", "Unilateral derecha (>)": "greater"}
+    t1 = stats.ttest_1samp(x1, ref, alternative=alt_map[alt])        # Prueba t contra el valor de referencia
+    m_, lo_, hi_ = ic_media(x1, conf)                                # IC de la media
+    st.markdown(f"Media observada = **{m_:,.3f}** (IC {conf:.0%}: {lo_:,.3f} – {hi_:,.3f}) · "
+                f"t({len(x1) - 1:,}) = **{t1.statistic:.2f}**, {fmt_p(t1.pvalue)} → "
+                f"**{'se rechaza H₀' if t1.pvalue <= alpha else 'no se rechaza H₀'}** con α = {alpha}.")
 
-    with st.expander("Vista previa de los datos depurados"):
-        st.dataframe(data.head(200), use_container_width=True)
-        csv = df.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("⬇️ Descargar datos filtrados (CSV)", csv, "rustica_filtrado.csv", "text/csv")
+    st.markdown("### Prueba t pareada: mismo grupo de tiendas en dos momentos")
+    piv_t = pv.pivot_table(index="id_tienda", columns="mes", values="ticket_neto", aggfunc="mean")  # Ticket medio tienda × mes
+    meses_ok = [m for m in piv_t.columns if bool(completo.get(m, False))]  # Solo meses completos
+    if len(meses_ok) >= 2 and len(piv_t) >= 2:
+        mA, mB = meses_ok[0], meses_ok[-1]                           # Primer y último mes completo
+        par = piv_t[[mA, mB]].dropna()                               # Tiendas con dato en ambos momentos
+        if len(par) >= 2:
+            tp = stats.ttest_rel(par[mB], par[mA])                   # t pareada: después − antes
+            st.markdown(f"Ticket medio por tienda, **{mA:%Y-%m}** → **{mB:%Y-%m}**: "
+                        f"diferencia media = {(par[mB] - par[mA]).mean():+.3f} · t({len(par) - 1}) = {tp.statistic:.2f}, "
+                        f"{fmt_p(tp.pvalue)} → **{'se rechaza H₀' if tp.pvalue <= alpha else 'no se rechaza H₀'}** (n = {len(par)} tiendas).")
+        else:
+            st.caption("Menos de 2 tiendas con datos en ambos meses.")
+    else:
+        st.caption("Se requieren al menos 2 meses completos y 2 tiendas en el filtro.")
 
-# ----------------------------------------------------------------------------
-# TAB 7 - Estadística descriptiva y pruebas (EDA, sección 4.3 del informe)
-# ----------------------------------------------------------------------------
-with tabs[6]:
-    st.markdown("### Medidas de tendencia central y dispersión")
-    dl = df.groupby(["tienda", "fecha"])["totaldetalle"].sum()
-    cl = tk.groupby(["tienda", "fecha"]).size()
-    variables = {
-        "Importe por línea (UMP)": df["totaldetalle"],
-        "Venta por cuenta / ticket (UMP)": tk["venta"],
-        "Cantidad por línea": df["cantidad"],
-        "Precio unitario (UMP)": df["precio"],
-        "Descuento por línea (UMP)": df["descuento_total"],
-        "Personas por cuenta": tk["personas"],
-        "Venta diaria por local (UMP)": dl,
-        "Cuentas por día y local": cl,
-    }
+    st.markdown("### Chi-cuadrado de independencia: descuento vs variable categórica")
+    var_c = st.radio("Cruzar 'tiene descuento' con:", ["Tienda", "Tipo de día"], horizontal=True)
+    col_c = {"Tienda": "id_tienda", "Tipo de día": "tipo_dia"}[var_c]
+    ctab = pd.crosstab(pre_f[col_c], pre_f["tiene_descuento"])       # Tabla de contingencia observada
+    if ctab.shape[0] >= 2 and ctab.shape[1] >= 2:
+        chi2, p_chi, gl_chi, esp = stats.chi2_contingency(ctab)      # Estadístico, p, grados de libertad y esperados
+        n_t = ctab.values.sum()
+        v_cr = np.sqrt(chi2 / (n_t * (min(ctab.shape) - 1)))         # V de Cramér (tamaño del efecto)
+        ok5 = (esp >= 5).mean() * 100                                # % de celdas con esperado ≥ 5 (supuesto)
+        pct = (ctab.div(ctab.sum(axis=1), axis=0) * 100)             # % por fila
+        st.markdown(f"χ²({gl_chi}) = **{chi2:,.1f}**, {fmt_p(p_chi)}, V de Cramér = **{v_cr:.3f}** → "
+                    f"**{'se rechaza independencia' if p_chi <= alpha else 'no se rechaza independencia'}** (α = {alpha}). "
+                    f"Celdas con esperado ≥ 5: {ok5:.0f}%.")
+        if True in pct.columns:
+            fig = px.bar(pct[True].reset_index(), x=col_c, y=True, color_discrete_sequence=[COLOR_PRIMARIO],
+                         labels={True: "% de precuentas con descuento"}, title=f"% de cuentas con descuento según {var_c.lower()}")
+            st.plotly_chart(estilo(fig, 320))
+    else:
+        st.caption("Se necesitan al menos 2 categorías y ambos estados de descuento.")
 
-    def resumen(x):
-        x = pd.to_numeric(x, errors="coerce").dropna()
-        if x.empty:
-            return {}
-        moda = x.round(2).mode()
-        mean = x.mean()
-        return {"n": len(x), "Media": mean, "Mediana": x.median(),
-                "Moda": moda.iloc[0] if len(moda) else np.nan, "Desv. est.": x.std(),
-                "CV %": x.std() / mean * 100 if mean else np.nan, "Mín": x.min(),
-                "P25": x.quantile(.25), "P75": x.quantile(.75), "P95": x.quantile(.95), "Máx": x.max(),
-                "Asimetría": x.skew(), "Curtosis": x.kurt()}
+    st.markdown("### Chi-cuadrado de bondad de ajuste: ¿las cuentas se reparten según los días disponibles?")
+    obs = pre_f.groupby("dia_num").size().reindex(range(7), fill_value=0)  # Cuentas observadas por día
+    dias_dato = pre_f.groupby("dia_num")["fecha_transaccion"].nunique().reindex(range(7), fill_value=0)  # Días con datos
+    if (dias_dato > 0).all():                                        # Requiere los 7 días presentes
+        esp_d = dias_dato / dias_dato.sum() * obs.sum()              # Esperado: proporcional a los días disponibles
+        chi_g, p_g = stats.chisquare(obs.values, f_exp=esp_d.values)  # Prueba de bondad de ajuste
+        w = np.sqrt(chi_g / obs.sum())                               # Tamaño del efecto w de Cohen
+        st.markdown(f"χ²(6) = **{chi_g:,.1f}**, {fmt_p(p_g)}, w = **{w:.3f}** → "
+                    f"**{'la distribución difiere de la esperada' if p_g <= alpha else 'sin evidencia de diferencia'}**.")
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=DIAS_NOMBRE, y=obs.values, name="Observado", marker_color=COLOR_PRIMARIO))
+        fig.add_trace(go.Bar(x=DIAS_NOMBRE, y=esp_d.values, name="Esperado", marker_color=COLOR_SECUNDARIO))
+        fig.update_layout(barmode="group", title="Precuentas por día: observado vs esperado")
+        st.plotly_chart(estilo(fig, 320))
+    else:
+        st.caption("El filtro no contiene los siete días de la jornada; amplía el rango de fechas.")
 
-    tabla = pd.DataFrame({k: resumen(v) for k, v in variables.items()}).T
-    st.dataframe(tabla.style.format("{:,.2f}", na_rep="–").format("{:,.0f}", subset=["n"]),
-                 use_container_width=True)
-    st.markdown("<div class='note'>Los importes tienen cola larga a la derecha (asimetría positiva): conviene reportar la "
-                "<b>mediana</b> y los percentiles junto con la media. La moda se calcula con valores redondeados a 2 "
-                "decimales; en importes continuos es solo referencial. Importes en UMP.</div>", unsafe_allow_html=True)
-
-    st.write("")
-    st.markdown("#### Moda de variables categóricas")
-    def _moda(s_):
-        m = s_.dropna().mode()
-        return str(m.iloc[0]) if len(m) else "n/d"
-    modas = pd.DataFrame([
-        ("Local con más líneas de venta", _moda(df["tienda"])),
-        ("Producto más frecuente", _moda(df["producto"])),
-        ("Categoría más frecuente", _moda(df["categoria"])),
-        ("Día de la semana con más cuentas", _moda(tk["dow"])),
-        ("Franja del día con más cuentas", _moda(tk["daypart"].astype(object))),
-        ("Hora con más cuentas", f"{_moda(tk['hora'])}:00"),
-    ], columns=["Variable", "Moda"])
-    st.dataframe(modas, use_container_width=True, hide_index=True)
-
-    st.markdown("#### Distribución de una variable")
-    cA, cB = st.columns([2, 1])
-    vname = cA.selectbox("Variable", list(variables), key="eda_var")
-    recorte = cB.checkbox("Recortar al percentil 99", value=True)
-    xv = pd.to_numeric(variables[vname], errors="coerce").dropna()
-    xp = xv[xv <= xv.quantile(.99)] if recorte else xv
-    fig = px.histogram(xp, nbins=60, labels={"value": vname}, title=f"Histograma: {vname}")
-    fig.update_traces(marker_color=GOLD)
-    fig.add_vline(x=xv.mean(), line_color=ORANGE, annotation_text="media")
-    fig.add_vline(x=xv.median(), line_color=TEAL, line_dash="dash", annotation_text="mediana")
-    st.plotly_chart(style_fig(fig, 360, False), use_container_width=True)
-    q1_, q3_ = xv.quantile([.25, .75])
-    iqr = q3_ - q1_
-    n_out = int(((xv < q1_ - 1.5 * iqr) | (xv > q3_ + 1.5 * iqr)).sum())
-    st.caption(f"Valores atípicos por regla del IQR (1.5·IQR): {n_out:,} de {len(xv):,} ({n_out / len(xv) * 100:.2f}%). "
-               "Revísalos antes de eliminarlos: en ventas, los picos pueden ser reales (eventos, grupos grandes).")
-
-    st.markdown("### Pruebas estadísticas")
-    try:
-        from scipy import stats
-    except ImportError:
-        st.info("Para ver las pruebas instala scipy:  pip install scipy")
-        stats = None
-
-    if stats is not None:
-        MAXN = 300_000
-        tks = tk if len(tk) <= MAXN else tk.sample(MAXN, random_state=1)
-
-        def p_txt(p_):
-            return "< 0.001" if p_ < 0.001 else f"{p_:.3f}"
-
-        def efecto_txt(e, umbrales=(0.01, 0.06, 0.14)):
-            e = abs(e)
-            return ("insignificante" if e < umbrales[0] else "pequeño" if e < umbrales[1]
-                    else "mediano" if e < umbrales[2] else "grande")
-
-        filas = []
-        # 1) Normalidad de la venta diaria de un local
-        loc_n = st.selectbox("Local para la prueba de normalidad", sorted(sel_loc), key="eda_loc")
-        dloc = dl.xs(loc_n, level="tienda") if loc_n in dl.index.get_level_values(0) else pd.Series(dtype=float)
-        if len(dloc) >= 20:
-            stt, pv_ = stats.normaltest(dloc.values)
-            filas.append(("Normalidad (D'Agostino-Pearson)", f"¿La venta diaria de {loc_n} es normal?",
-                          f"K² = {stt:,.1f}", p_txt(pv_), f"asimetría = {dloc.skew():.2f}",
-                          "No es normal: usar pruebas no paramétricas" if pv_ < 0.05 else "No se rechaza normalidad"))
-        # 2) Kruskal-Wallis entre locales
-        grupos = [g["venta"].values for _, g in tks.groupby("tienda") if len(g) > 5]
-        if len(grupos) >= 2:
-            H, pv_ = stats.kruskal(*grupos)
-            eps = (H - len(grupos) + 1) / (len(tks) - len(grupos))
-            filas.append(("Kruskal-Wallis", "¿El ticket difiere entre locales?", f"H = {H:,.1f}", p_txt(pv_),
-                          f"ε² = {eps:.3f} ({efecto_txt(eps)})",
-                          ("Hay diferencias" if pv_ < 0.05 else "Sin diferencias") +
-                          f"; efecto {efecto_txt(eps)}"))
-        # 3) Mann-Whitney: fin de semana vs. entre semana
-        fin = tks[tks["dow"].isin(["Viernes", "Sábado", "Domingo"])]["venta"].dropna()
-        sem = tks[~tks["dow"].isin(["Viernes", "Sábado", "Domingo"])]["venta"].dropna()
-        if len(fin) > 5 and len(sem) > 5:
-            U, pv_ = stats.mannwhitneyu(fin, sem, alternative="two-sided")
-            rb = 2 * U / (len(fin) * len(sem)) - 1
-            filas.append(("Mann-Whitney U", "¿El ticket de Vie-Dom difiere de Lun-Jue?", f"U = {U:,.0f}", p_txt(pv_),
-                          f"r = {rb:+.3f} ({efecto_txt(rb, (0.1, 0.3, 0.5))})",
-                          ("Vie-Dom tiende a ser mayor" if rb > 0 else "Vie-Dom tiende a ser menor")
-                          if pv_ < 0.05 else "Sin diferencia"))
-        dfin = dl[dl.index.get_level_values("fecha").dayofweek >= 4]
-        dsem = dl[dl.index.get_level_values("fecha").dayofweek < 4]
-        if len(dfin) > 5 and len(dsem) > 5:
-            U, pv_ = stats.mannwhitneyu(dfin, dsem, alternative="two-sided")
-            rb = 2 * U / (len(dfin) * len(dsem)) - 1
-            filas.append(("Mann-Whitney U", "¿La venta diaria de Vie-Dom difiere de Lun-Jue?", f"U = {U:,.0f}",
-                          p_txt(pv_), f"r = {rb:+.3f} ({efecto_txt(rb, (0.1, 0.3, 0.5))})",
-                          ("Vie-Dom vende más por día" if rb > 0 else "Vie-Dom vende menos por día")
-                          if pv_ < 0.05 else "Sin diferencia"))
-        # 4) Spearman personas vs venta por cuenta
-        tp = tks[tks["personas"] > 0]
-        if len(tp) > 10 and tp["personas"].nunique() > 1 and tp["venta"].nunique() > 1:
-            rho, pv_ = stats.spearmanr(tp["personas"], tp["venta"])
-            filas.append(("Correlación de Spearman", "¿Más personas por cuenta implica mayor ticket?",
-                          f"ρ = {rho:.3f}", p_txt(pv_), f"|ρ| {efecto_txt(rho, (0.1, 0.3, 0.5))}",
-                          "Relación positiva" if (pv_ < 0.05 and rho > 0) else "Relación negativa" if (pv_ < 0.05 and rho < 0) else "Sin relación"))
-        # 5) Chi-cuadrado local x franja
-        ct = pd.crosstab(tks["tienda"], tks["daypart"].astype(object))
-        if ct.shape[0] >= 2 and ct.shape[1] >= 2:
-            chi, pv_, dof, _ = stats.chi2_contingency(ct)
-            v = (chi / (ct.values.sum() * (min(ct.shape) - 1))) ** 0.5
-            filas.append(("Chi-cuadrado", "¿La distribución por franja horaria depende del local?",
-                          f"χ² = {chi:,.0f} (gl = {dof})", p_txt(pv_), f"V de Cramér = {v:.3f} ({efecto_txt(v, (0.1, 0.3, 0.5))})",
-                          ("Los locales tienen perfiles horarios distintos" if pv_ < 0.05 else "Perfiles similares") +
-                          f"; asociación {efecto_txt(v, (0.1, 0.3, 0.5))}"))
-        if filas:
-            st.dataframe(pd.DataFrame(filas, columns=["Prueba", "Pregunta", "Estadístico", "p-valor", "Tamaño del efecto", "Lectura"]),
-                         use_container_width=True, hide_index=True)
-        st.markdown("<div class='note'>Con cientos de miles de cuentas casi cualquier diferencia sale 'significativa' "
-                    "(p &lt; 0.001): <b>decide con el tamaño del efecto</b>, no solo con el p-valor. Las cuentas de un mismo "
-                    "día no son independientes, así que los p-valores son orientativos; por eso se incluye la comparación "
-                    "a nivel de venta diaria. Pruebas no paramétricas porque los importes no son normales. "
-                    f"Las pruebas a nivel de cuenta usan hasta {MAXN:,} cuentas (muestra aleatoria si hay más).</div>",
-                    unsafe_allow_html=True)
-
-st.caption("Proyecto: Analítica de Datos e IA · UNMSM · Importes en UMP (Unidad Monetaria Protegida): valores transformados que no representan soles reales. Locales e identificadores anonimizados.")
+    st.markdown("---")
+    st.caption("Interpretación correcta del IC: si repitiéramos el muestreo muchas veces, el "
+               f"{conf:.0%} de los intervalos construidos contendría el parámetro verdadero; el parámetro es fijo, "
+               "el intervalo es el que varía. Con muestras masivas, reporta siempre tamaño del efecto e IC.")
