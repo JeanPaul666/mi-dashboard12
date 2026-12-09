@@ -36,6 +36,15 @@ PALETTES = {
     "Escala de grises": ("#242424", "#585858"),
     "Alto contraste": ("#111111", "#4A4A4A"),
 }
+# The historical preview follows the selected mode too, while its contrast
+# audit below always uses the original hex codes on a white background.
+ORIGINAL_PALETTES = {
+    "Normal": ("#7A0019", "#C8A24A"),
+    "Protanopia": ("#343215", "#B3A13D"),
+    "Deuteranopia": ("#4E4514", "#BCAB4E"),
+    "Escala de grises": ("#393939", "#A8A8A8"),
+    "Alto contraste": ("#7A0019", "#C8A24A"),
+}
 INK = "#172C29"
 PAPER = "#FFFFFF"
 SECONDARY = "#F1F6F3"
@@ -55,13 +64,15 @@ CONTRAST_PAIRS = (
     ("Texto sobre panel", INK, SECONDARY, 7),
     ("Texto secundario sobre panel", MUTED, SECONDARY, 7),
     ("Texto blanco sobre granate", PAPER, WINE, 7),
+    ("Barra azul de lunes a viernes sobre blanco", PALETTES["Normal"][1], PAPER, 3),
     ("Marcadores y bordes sobre panel", "#55716B", SECONDARY, 3),
 )
 
 
 @st.cache_resource(max_entries=1, show_spinner="Preparando los agregados de ventas…")
-def database(revision):
-    return Store(revision)
+def database(source_key):
+    parquet_revision, _backend_revision = source_key
+    return Store(parquet_revision)
 
 
 @st.cache_data(ttl=900, max_entries=32, show_spinner=False)
@@ -189,7 +200,12 @@ def contrast_table(pairs, label):
     )
 
 
-def accessibility():
+def day_type_markers(colors):
+    return dict(color=list(colors), line=dict(color=INK, width=1),
+                pattern=dict(shape=["", "/"], fgcolor=PAPER, solidity=.22))
+
+
+def accessibility(mode):
     st.header("Accesibilidad · Antes y después")
     st.markdown(f"**Corrección aplicada el {CONTRAST_REVISION_DATE}.**")
     text_pairs = [pair for pair in CONTRAST_PAIRS if pair[3] == 7]
@@ -199,19 +215,23 @@ def accessibility():
                  "WCAG 1.4.6 exige 7:1 para texto de tamaño normal."),))
 
     st.subheader("El mismo gráfico con las dos paletas")
+    if mode == "Alto contraste":
+        st.markdown("El panel **Antes** conserva el ejemplo original. El panel **Después** usa la paleta de alto contraste.")
+    else:
+        st.markdown(f"**Modo de visión:** {mode}. Las tablas de auditoría usan los colores del modo Normal.")
     groups = ["Fin de semana", "Lunes a viernes"]
     values = [9.19, 9.93]
     comparison = make_subplots(rows=1, cols=2, shared_yaxes=True, subplot_titles=("Antes", "Después"))
-    comparison.add_bar(x=groups, y=values, marker_color=[ORIGINAL_WINE, ORIGINAL_GOLD],
+    comparison.add_bar(x=groups, y=values, marker_color=list(ORIGINAL_PALETTES[mode]),
                        showlegend=False, row=1, col=1)
-    comparison.add_bar(x=groups, y=values, marker_color=WINE, marker_line=dict(color=INK, width=1),
+    comparison.add_bar(x=groups, y=values, marker=day_type_markers(PALETTES[mode]),
                        text=[num(value) for value in values], textfont_color=INK, textposition="outside",
                        showlegend=False, row=1, col=2)
     comparison.update_yaxes(range=[0, 12.5])
     comparison.update_yaxes(title_text="Ticket medio", row=1, col=1)
     figure(comparison,
-           "Ejemplo reconstruido con los colores originales. Fin de semana: 9,19. Lunes a viernes: 9,93. "
-           "La versión corregida muestra las cifras sobre las barras.", height=325)
+           "Fin de semana: 9,19, barra lisa. Lunes a viernes: 9,93, barra rayada en el panel corregido. "
+           "Los dos paneles muestran el mismo ticket medio por grupo.", height=325)
 
     st.subheader("Antes · Qué fallaba")
     st.markdown(
@@ -223,8 +243,9 @@ def accessibility():
 
     st.subheader("Después · Qué cambió")
     st.markdown(
-        "Oscurecí el texto principal y secundario. En los gráficos, el mes de cobertura insuficiente "
-        "lleva un patrón diagonal y una etiqueta. Las tablas y descripciones permiten leer los resultados sin depender del color."
+        "En el modo Normal, la barra dorada fue reemplazada por azul oscuro (#175273), "
+        "con contraste de 8,43:1 frente a blanco. Las rayas y las cifras permiten distinguir los grupos "
+        "también en escala de grises. Los meses con cobertura insuficiente llevan un patrón diagonal y una etiqueta."
     )
     contrast_table(CONTRAST_PAIRS, "Auditoría de contraste después de la corrección")
     st.markdown(
@@ -237,7 +258,7 @@ def open_view(view):
     st.session_state.vista = view
 
 
-def executive(totals, operation, by_category, monthly, assoc, colors, audience, threshold):
+def executive(totals, operation, by_category, monthly, revision, selection, colors, audience, threshold):
     top = by_category.head(3)
     total_income = by_category.sum()
     concentration = top.sum() / total_income * 100 if total_income > 0 else np.nan
@@ -252,12 +273,21 @@ def executive(totals, operation, by_category, monthly, assoc, colors, audience, 
         ("Ingreso Top 3", percent(concentration), "Participación del ingreso neto de las tres categorías líderes."),
         ("Líneas anuladas", percent(rate, 2), "Líneas con cantidad negativa sobre el total de líneas."),
     ))
+    try:
+        coefficients = diners_correlation(revision, selection)
+        assoc = coefficients.rho.iloc[0] if not coefficients.empty else np.nan
+    except (duckdb.Error, OSError):
+        LOG.exception("La correlación de comensales no está disponible para el resumen de Rústica")
+        assoc = np.nan
     metric_row((
         ("Variación de ingresos", percent(last.variacion) if last is not None else "Sin dato",
          "Último par de meses consecutivos comparables."),
-        ("Comensales y ticket · ρ", num(assoc, 3), "Spearman exploratorio del KPI 5 original. La vista incluye también tragos y piqueos."),
+        ("Comensales y ticket · ρ", num(assoc, 3),
+         "Spearman exploratorio del KPI 5 original. Si el cálculo no está disponible, los demás indicadores se muestran."),
         ("Brecha fin de semana", percent(brecha), "Ticket medio de sábado y domingo respecto de lunes a viernes."),
     ))
+    if not np.isfinite(assoc):
+        st.caption("El KPI 5 queda sin valor cuando la correlación de comensales no puede calcularse para el filtro.")
     with st.container(horizontal=True, gap="small"):
         for view, label in (
             (TICKET_VIEW, "KPI 1 · Ticket"), (MIX_VIEW, "KPI 2 · Carta"),
@@ -566,33 +596,48 @@ def income_view(revision, selection, monthly_local, monthly, colors, cutoff):
 
 
 def diners_correlation(revision, selection, per_store=False):
-    partition = "PARTITION BY id_tienda" if per_store else ""
+    store_id = "id_tienda" if per_store else "'Selección'"
     return query(revision, selection, f"""
-        WITH b AS (
-            SELECT id_tienda, comensales, ticket
+        WITH counts AS (
+            SELECT {store_id} AS id_tienda, comensales, ticket, count(*)::DOUBLE AS n
             FROM precuentas WHERE {SCOPE} AND ticket > 0 AND comensales > 0
-        ), rank_data AS (
-            SELECT *,
-                (rank() OVER ({partition} ORDER BY comensales)
-                   + (count(*) OVER (PARTITION BY {"id_tienda, " if per_store else ""}comensales) - 1)/2.0) AS x,
-                (rank() OVER ({partition} ORDER BY ticket)
-                   + (count(*) OVER (PARTITION BY {"id_tienda, " if per_store else ""}ticket) - 1)/2.0) AS y
-            FROM b
+            GROUP BY ALL
+        ), diners AS (
+            SELECT id_tienda, comensales, sum(n) AS freq,
+                   sum(freq) OVER (PARTITION BY id_tienda ORDER BY comensales)
+                       - (freq - 1)/2 AS x
+            FROM counts GROUP BY id_tienda, comensales
+        ), tickets AS (
+            SELECT id_tienda, ticket, sum(n) AS freq,
+                   sum(freq) OVER (PARTITION BY id_tienda ORDER BY ticket)
+                       - (freq - 1)/2 AS y
+            FROM counts GROUP BY id_tienda, ticket
+        ), moments AS (
+            SELECT c.id_tienda, sum(c.n) AS n,
+                   coalesce(sum(c.n) FILTER (WHERE c.comensales > 1000), 0) AS extremos,
+                   sum(c.n*x) AS sx, sum(c.n*y) AS sy,
+                   sum(c.n*x*x) AS sxx, sum(c.n*y*y) AS syy, sum(c.n*x*y) AS sxy,
+                   sum(c.n*c.comensales) AS sa, sum(c.n*c.ticket) AS sb,
+                   sum(c.n*c.comensales*c.comensales) AS saa,
+                   sum(c.n*c.ticket*c.ticket) AS sbb, sum(c.n*c.comensales*c.ticket) AS sab
+            FROM counts c JOIN diners USING (id_tienda, comensales)
+                          JOIN tickets USING (id_tienda, ticket)
+            GROUP BY c.id_tienda
         )
-        SELECT {"id_tienda," if per_store else ""} count(*) AS n,
-               count(*) FILTER (WHERE comensales > 1000) AS extremos,
-               CASE WHEN stddev_pop(x) > 0 AND stddev_pop(y) > 0 THEN corr(x,y) END AS rho,
-               CASE WHEN stddev_pop(comensales) > 0 AND stddev_pop(ticket) > 0 THEN corr(comensales,ticket) END AS pearson
-        FROM rank_data {"GROUP BY id_tienda ORDER BY id_tienda" if per_store else ""}
+        SELECT id_tienda, n, extremos,
+               (sxy-sx*sy/n) / nullif(sqrt(greatest(0, sxx-sx*sx/n)*greatest(0, syy-sy*sy/n)), 0) AS rho,
+               (sab-sa*sb/n) / nullif(sqrt(greatest(0, saa-sa*sa/n)*greatest(0, sbb-sb*sb/n)), 0) AS pearson
+        FROM moments ORDER BY id_tienda
     """)
 
 
 def diners_view(revision, selection, colors):
-    result = diners_correlation(revision, selection).iloc[0]
+    outcomes = diners_correlation(revision, selection)
     st.markdown("**Pregunta SMART.** ¿Qué asociación tienen los comensales registrados y el ticket neto en el periodo, para decidir si corresponde evaluar ofertas por tamaño de mesa el próximo trimestre?")
-    if result.n < 2:
+    if outcomes.empty or outcomes.n.iloc[0] < 2:
         st.info("Se necesitan por lo menos dos precuentas con ticket y comensales positivos.")
         return
+    result = outcomes.iloc[0]
     st.markdown(f"Se analizaron **{num(result.n, 0)}** precuentas. "
                 f"Hay **{num(result.extremos, 0)}** con más de 1 000 comensales registrados. Interpreta el resultado como exploratorio.")
     sample = query(revision, selection, f"""
@@ -713,10 +758,12 @@ def inference_view(revision, selection, colors, alpha, confidence, monthly_local
                          f"(IC aproximado {confidence:.0%}: {percent(left, 2)} a {percent(right, 2)}).")
                 st.caption("IC relativo por método delta sobre el logaritmo de la razón. El intervalo supone independencia entre precuentas. "
                            "Para decidir cambios operativos, valida también por tienda y por fecha.")
+        displayed = groups.reindex([True, False])
         interval_chart = go.Figure(go.Bar(
-            x=groups.Grupo, y=groups.media, marker_color=colors[0],
-            error_y=dict(array=groups["IC superior"] - groups.media,
-                         arrayminus=groups.media - groups["IC inferior"], color=INK),
+            x=displayed.Grupo, y=displayed.media,
+            marker=day_type_markers(colors),
+            error_y=dict(array=displayed["IC superior"] - displayed.media,
+                         arrayminus=displayed.media - displayed["IC inferior"], color=INK),
         ))
         interval_chart.update_layout(title="Ticket medio con intervalos de confianza", yaxis_title="Ticket neto")
         figure(interval_chart, f"El ticket medio de fin de semana fue {num(a.media)} y de lunes a viernes {num(b.media)}.")
@@ -843,11 +890,12 @@ with st.sidebar:
     colors = PALETTES[mode]
 
 if view == ACCESSIBILITY_VIEW:
-    accessibility()
+    accessibility(mode)
     st.stop()
 
 try:
-    revision = fingerprint(PARQUET)
+    backend = Path(__file__).with_name("rustica_data.py").stat()
+    revision = fingerprint(PARQUET), ("pos-v3", backend.st_size, backend.st_mtime_ns)
     db = database(revision)
     stores, first, last = db.metadata()
 except FileNotFoundError:
@@ -895,7 +943,7 @@ try:
     if view == "Resumen":
         sorted_category = categories.groupby("categoria").ingreso.sum().sort_values(ascending=False)
         executive(totals, action_table, sorted_category, monthly,
-                  diners_correlation(revision, selection).rho.iloc[0], colors, audience, decline)
+                  revision, selection, colors, audience, decline)
         with st.expander("Fuente y preparación"):
             source, discarded = db.quality
             st.write(f"Capa Silver del POS: {num(source, 0)} líneas. "
