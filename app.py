@@ -19,9 +19,15 @@ st.set_page_config(page_title="Ventas del POS Rústica", layout="wide", initial_
 LOG = logging.getLogger(__name__)
 PARQUET = Path(os.environ.get("RUSTICA_PARQUET", Path(__file__).with_name("dataset_pos_silver.parquet")))
 ACCESSIBILITY_VIEW = "Accesibilidad · Antes y después"
+TICKET_VIEW = "KPI 1 · Ticket neto mediano"
+MIX_VIEW = "KPI 2 · Mix de carta y concentración"
+CANCEL_VIEW = "KPI 3 · Tasa de anulación"
+INCOME_VIEW = "KPI 4 · Crecimiento del ingreso"
+ASSOCIATION_VIEW = "KPI 5 · Correlación"
+INFERENCE_VIEW = "KPI 6 · Brecha de ticket e inferencia"
 VIEWS = (
-    "Resumen", "Ticket", "Mix de carta", "Anulaciones", "Ingresos",
-    "Tragos y piqueos", "Inferencia", ACCESSIBILITY_VIEW,
+    "Resumen", TICKET_VIEW, MIX_VIEW, CANCEL_VIEW, INCOME_VIEW,
+    ASSOCIATION_VIEW, INFERENCE_VIEW, ACCESSIBILITY_VIEW,
 )
 PALETTES = {
     "Normal": ("#710E27", "#175273"),
@@ -122,6 +128,21 @@ def bars(frame, category, metric, description, colors, *, horizontal=True):
     figure(fig, description, height=height)
 
 
+def heatmap(frame, title, unit, colors, *, diverging=False):
+    if frame.empty or not frame.notna().to_numpy().any():
+        st.caption("No hay valores para mostrar en la matriz.")
+        return
+    palette = [[0, colors[1]], [.5, PAPER], [1, colors[0]]] if diverging else [[0, PAPER], [1, colors[0]]]
+    graph = go.Figure(go.Heatmap(
+        z=frame.to_numpy(), x=frame.columns.tolist(), y=frame.index.tolist(),
+        colorscale=palette, zmid=0 if diverging else None, colorbar_title=unit,
+        hovertemplate="%{y} · %{x}: %{z:.2f}<extra></extra>",
+    ))
+    graph.update_layout(title=title)
+    figure(graph, f"{title}. La tabla inferior expone los valores por fila y columna.", height=415)
+    table(frame.round(2), title, index=True)
+
+
 def metric_row(items):
     with st.container(horizontal=True, gap="medium", horizontal_alignment="distribute"):
         for title, value, note in items:
@@ -212,8 +233,8 @@ def accessibility():
     )
 
 
-def open_accessibility():
-    st.session_state.vista = ACCESSIBILITY_VIEW
+def open_view(view):
+    st.session_state.vista = view
 
 
 def executive(totals, operation, by_category, monthly, assoc, colors, audience, threshold):
@@ -234,9 +255,16 @@ def executive(totals, operation, by_category, monthly, assoc, colors, audience, 
     metric_row((
         ("Variación de ingresos", percent(last.variacion) if last is not None else "Sin dato",
          "Último par de meses consecutivos comparables."),
-        ("Tragos y piqueos · ρ", num(assoc["rho"], 3), "Spearman de cantidades por precuenta de ticket positivo."),
+        ("Comensales y ticket · ρ", num(assoc, 3), "Spearman exploratorio del KPI 5 original. La vista incluye también tragos y piqueos."),
         ("Brecha fin de semana", percent(brecha), "Ticket medio de sábado y domingo respecto de lunes a viernes."),
     ))
+    with st.container(horizontal=True, gap="small"):
+        for view, label in (
+            (TICKET_VIEW, "KPI 1 · Ticket"), (MIX_VIEW, "KPI 2 · Carta"),
+            (CANCEL_VIEW, "KPI 3 · Anulaciones"), (INCOME_VIEW, "KPI 4 · Ingresos"),
+            (ASSOCIATION_VIEW, "KPI 5 · Correlación"), (INFERENCE_VIEW, "KPI 6 · Inferencia"),
+        ):
+            st.button(label, on_click=open_view, args=(view,))
     with st.container(border=True):
         st.subheader("Decisión para la próxima revisión")
         if last is not None and last.variacion < -threshold:
@@ -262,22 +290,34 @@ def executive(totals, operation, by_category, monthly, assoc, colors, audience, 
 
 
 def ticket_view(revision, selection, colors):
-    st.header("Ticket típico y dispersión por local")
+    st.header(TICKET_VIEW)
+    st.markdown("**Pregunta SMART.** ¿Qué locales superaron 35 % de dispersión en el periodo para priorizar su revisión el próximo trimestre?")
     details = query(revision, selection, f"""
-        WITH base AS (SELECT id_tienda, ticket AS v FROM precuentas WHERE {SCOPE} AND ticket > 0),
+        WITH data AS (SELECT id_tienda, ticket AS v FROM precuentas WHERE {SCOPE} AND ticket > 0),
+        base AS (SELECT * FROM data UNION ALL SELECT 'TOTAL (selección)', v FROM data),
         quartiles AS (
           SELECT id_tienda, count(*) AS n, avg(v) AS media, median(v) AS mediana,
+                 mode(round_even(v, 0)) AS moda, kurtosis(v) AS curtosis,
                  stddev_samp(v) AS sd, quantile_cont(v, .25) AS q1, quantile_cont(v, .75) AS q3,
                  min(v) AS minimo, max(v) AS maximo, quantile_cont(v, .90) AS p90, skewness(v) AS asimetria
           FROM base GROUP BY id_tienda
+        ), fences AS (
+          SELECT b.id_tienda,
+                 count(*) FILTER (WHERE b.v < q1 - 1.5*(q3-q1) OR b.v > q3 + 1.5*(q3-q1)) AS atipicos,
+                 min(b.v) FILTER (WHERE b.v >= q1 - 1.5*(q3-q1)) AS bigote_inf,
+                 max(b.v) FILTER (WHERE b.v <= q3 + 1.5*(q3-q1)) AS bigote_sup
+          FROM quartiles q JOIN base b USING (id_tienda) GROUP BY b.id_tienda
         )
         SELECT q.*, q3-q1 AS iqr, 100 * sd/nullif(media, 0) AS cv,
-               count(*) FILTER (WHERE b.v < q1 - 1.5*(q3-q1) OR b.v > q3 + 1.5*(q3-q1)) AS atipicos
-        FROM quartiles q JOIN base b USING (id_tienda) GROUP BY ALL ORDER BY mediana DESC
+               100.0 * f.atipicos/q.n AS atipicos_pct, f.bigote_inf, f.bigote_sup
+        FROM quartiles q JOIN fences f USING (id_tienda) ORDER BY mediana DESC
     """)
     if details.empty:
         st.info("El filtro no contiene precuentas con ticket positivo.")
         return
+    reported = details
+    global_row = details.loc[details.id_tienda.eq("TOTAL (selección)")].iloc[0]
+    details = details.loc[details.id_tienda.ne("TOTAL (selección)")]
     top = details.iloc[0]
     highest = details.dropna(subset=["cv"]).sort_values("cv", ascending=False)
     st.write(f"**{top.id_tienda}** tiene la mediana más alta ({num(top.mediana)}). "
@@ -288,7 +328,20 @@ def ticket_view(revision, selection, colors):
                    f"Su máximo fue {num(first.maximo)}. El 35 % es un umbral exploratorio.")
     shown = details.rename(columns={"id_tienda": "Local", "mediana": "Ticket mediano"})
     bars(shown, "Local", "Ticket mediano", f"{top.id_tienda} encabeza la mediana del ticket positivo.", colors)
-    table(shown.round(2), "Medianas, cuartiles, dispersión y valores atípicos por local")
+    table(reported.drop(columns=["bigote_inf", "bigote_sup"]).round(2), "Medianas, moda, curtosis, dispersión y valores atípicos de Tukey")
+    box = go.Figure(go.Box(
+        x=details.id_tienda, q1=details.q1, median=details.mediana, q3=details.q3,
+        lowerfence=details.bigote_inf, upperfence=details.bigote_sup, mean=details.media,
+        marker_color=colors[0], boxmean=True, showlegend=False,
+    ))
+    box.update_layout(title="Diagrama de caja por local", yaxis_title="Ticket neto")
+    figure(box, "Cuartiles y bigotes de Tukey por tienda. Los atípicos permanecen en los estadísticos de la tabla.")
+    cv = details.loc[details.cv.notna()].sort_values("cv", ascending=False).copy()
+    if not cv.empty:
+        cv_graph = go.Figure(go.Bar(x=cv.id_tienda, y=cv.cv, marker_color=colors[0]))
+        cv_graph.add_hline(y=35, line_dash="dash", annotation_text="Umbral 35 %")
+        cv_graph.update_layout(title="Coeficiente de variación por local", yaxis_title="CV (%)")
+        figure(cv_graph, f"{(cv.cv > 35).sum()} de {len(cv)} locales evaluables superan el umbral de 35 %.")
     histogram = query(revision, selection, f"""
         WITH b AS (SELECT ticket FROM precuentas WHERE {SCOPE} AND ticket > 0),
         limits AS (SELECT quantile_cont(ticket, .99) AS p99 FROM b)
@@ -303,17 +356,53 @@ def ticket_view(revision, selection, colors):
     )
     hist = go.Figure(go.Bar(x=histogram.clase, y=histogram.precuentas, marker_color=colors[0],
                            customdata=histogram.Intervalo, hovertemplate="%{customdata}: %{y} precuentas<extra></extra>"))
+    hist.add_scatter(x=histogram.clase[:-1] if histogram.clase.iloc[-1] == 41 else histogram.clase,
+                     y=histogram.loc[histogram.clase != 41, "precuentas"], mode="lines+markers",
+                     name="Polígono de frecuencias", line=dict(color=colors[1], dash="dash"), marker=dict(color=PAPER, line=dict(color=colors[1], width=2)))
+    for value, name, dash in ((global_row.media, "Media", "dash"), (global_row.mediana, "Mediana", "dot")):
+        if value <= cutoff:
+            hist.add_vline(x=1 + 40 * value/cutoff, line_dash=dash, line_color=INK, annotation_text=name)
     hist.update_layout(xaxis_title="Intervalos hasta P99; última clase para importes por encima de P99",
                        yaxis_title="Precuentas")
     hist.update_xaxes(tickmode="array", tickvals=[1, 10, 20, 30, 40, 41],
                       ticktext=["0", num(cutoff/4, 1), num(cutoff/2, 1), num(cutoff*3/4, 1), "", f"> P99"])
     figure(hist, f"La distribución conserva las cuentas sobre P99 ({num(cutoff)}) en una clase aparte.")
     with st.expander("Datos del histograma"):
-        table(histogram[["Intervalo", "precuentas"]], "Frecuencia en cada intervalo de ticket positivo")
+        histogram["Frecuencia relativa (%)"] = histogram.precuentas / histogram.precuentas.sum() * 100
+        histogram["Acumulada (%)"] = histogram["Frecuencia relativa (%)"].cumsum()
+        table(histogram[["Intervalo", "precuentas", "Frecuencia relativa (%)", "Acumulada (%)"]].round(2),
+              "Frecuencia absoluta, relativa y acumulada")
+        st.write(f"Límites globales de Tukey: {num(global_row.q1 - 1.5*global_row.iqr)} y "
+                 f"{num(global_row.q3 + 1.5*global_row.iqr)}.")
+    with st.expander("Frecuencias por cuantiles", key="cuantiles_ticket", on_change="rerun") as quantiles:
+        if quantiles.open:
+            q = query(revision, selection, f"""
+                SELECT quantile_cont(ticket, [0.2, 0.4, 0.6, 0.8, 0.95]) AS cortes
+                FROM precuentas WHERE {SCOPE} AND ticket > 0
+            """).cortes.iloc[0]
+            exact = band_counts(revision, selection, sorted(set(q)))
+            exact["Acumulada (%)"] = exact.Porcentaje.cumsum()
+            table(exact.round(2), "Frecuencias absoluta, relativa y acumulada por cuantiles")
 
 
-def mix_view(categories, colors):
-    st.header("Categorías que sostienen el ingreso")
+def band_counts(revision, selection, bounds):
+    edges = np.asarray(bounds, dtype=float)
+    result = query(revision, selection, f"""
+        WITH tickets AS (SELECT ticket FROM precuentas WHERE {SCOPE} AND ticket > 0),
+        b AS (SELECT list_count(list_filter(?::DOUBLE[], lambda cutoff: cutoff <= ticket)) AS banda FROM tickets)
+        SELECT banda, count(*) AS n FROM b GROUP BY ALL
+    """, (edges.tolist(),))
+    result = result.set_index("banda").reindex(range(len(edges) + 1), fill_value=0)
+    extend = [-np.inf, *edges, np.inf]
+    result["Rango"] = [f"{num(a) if np.isfinite(a) else '−∞'} a {num(b) if np.isfinite(b) else '+∞'}"
+                       for a, b in zip(extend, extend[1:])]
+    result["Porcentaje"] = 100 * result.n / result.n.sum() if result.n.sum() else 0
+    return result[["Rango", "n", "Porcentaje"]]
+
+
+def mix_view(revision, selection, categories, colors):
+    st.header(MIX_VIEW)
+    st.markdown("**Pregunta SMART.** ¿Qué categorías lideran cada tienda y en qué cuartil está cada local para planificar las promociones del próximo trimestre?")
     by_store = categories.groupby("id_tienda").ingreso.sum()
     ranked = categories.sort_values("ingreso", ascending=False)
     ranked = ranked.assign(puesto=ranked.groupby("id_tienda").cumcount() + 1)
@@ -322,15 +411,81 @@ def mix_view(categories, colors):
     st.write("Comercial puede usar las tres categorías líderes de cada local para revisar su abastecimiento.")
     table(top.rename(columns={"id_tienda": "Local", "categoria": "Categoría", "ingreso": "Ingreso neto",
                               "puesto": "Puesto"}).round(2), "Tres categorías principales por local")
-    category_total = categories.groupby("categoria").ingreso.sum().nlargest(8).rename("Ingreso neto")
-    bars(category_total.rename_axis("Categoría").reset_index(), "Categoría", "Ingreso neto",
-         f"{category_total.index[0]} lidera entre las categorías seleccionadas.", colors)
+    concentration = (
+        (100 * top.groupby("id_tienda").ingreso.sum() / by_store.where(by_store > 0))
+        .rename("Top 3 (%)").to_frame().assign(ingreso=by_store).sort_values("ingreso", ascending=False)
+    )
+    if len(concentration) >= 4:
+        concentration["Cuartil"] = pd.qcut(by_store.rank(method="first"), 4, labels=["Q1", "Q2", "Q3", "Q4"])
+    table(concentration.round(2), "Concentración y cuartil de ingresos por local", index=True)
+    category_total = categories.groupby("categoria").ingreso.sum().sort_values(ascending=False)
+    pareto = category_total.head(15)
+    graph = go.Figure(go.Bar(x=pareto.index.tolist(), y=pareto.tolist(), marker_color=colors[0], name="Ingreso"))
+    if category_total.sum() > 0:
+        graph.add_scatter(x=pareto.index.tolist(), y=(100 * pareto.cumsum()/category_total.sum()).tolist(),
+                          yaxis="y2", mode="lines+markers", name="Porcentaje acumulado",
+                          line=dict(color=colors[1], dash="dash"), marker_symbol="diamond")
+        graph.update_layout(yaxis2=dict(overlaying="y", side="right", title="Acumulado (%)"))
+    graph.update_layout(title="Pareto de las 15 categorías principales", yaxis_title="Ingreso neto")
+    figure(graph, f"{pareto.index[0]} lidera el ingreso neto en la selección.", height=465)
+    composition = categories.pivot(index="id_tienda", columns="categoria", values="ingreso").fillna(0)
+    heatmap(100 * composition.div(by_store.where(by_store > 0), axis=0), "Mix de ingresos por tienda y categoría", "%", colors)
     with st.expander("Ingresos de todas las categorías"):
         table(ranked.drop(columns="puesto").round(2), "Ingreso por local y categoría")
+    st.subheader("Segmentación y cruces")
+    with st.expander("Segmentos por desviación estándar y rangos personalizados", key="segmentos", on_change="rerun") as detail:
+        if detail.open:
+            outcome = query(revision, selection, f"""
+                SELECT avg(ticket) AS media, stddev_samp(ticket) AS sd
+                FROM precuentas WHERE {SCOPE} AND ticket > 0
+            """).iloc[0]
+            if np.isfinite(outcome.sd) and outcome.sd > 0:
+                table(band_counts(revision, selection, [outcome.media + i*outcome.sd for i in (-1, 0, 1, 2)]).round(2),
+                      "Segmentación con cortes respecto a la media y desviación estándar")
+            with st.form("rangos_ticket"):
+                text = st.text_input("Límites de ticket separados por coma", "0,5,10,20,40,80")
+                st.form_submit_button("Calcular rangos")
+            try:
+                cuts = sorted(set(float(part.strip()) for part in text.split(",") if part.strip()))
+                if not cuts or len(cuts) > 30 or not np.isfinite(cuts).all():
+                    raise ValueError
+            except ValueError:
+                st.warning("Usa entre 1 y 30 números finitos separados por comas.")
+            else:
+                table(band_counts(revision, selection, cuts).round(2), "Distribución por rangos elegidos")
+    counts = query(revision, selection, f"""
+        SELECT id_tienda, con_descuento, isodow(dia) >= 6 AS fin_semana, count(*) AS precuentas,
+               sum(ticket) AS ingreso
+        FROM precuentas WHERE {SCOPE} GROUP BY ALL
+    """)
+    cross = counts.pivot_table(index="id_tienda", columns="con_descuento", values="precuentas", aggfunc="sum", fill_value=0)
+    cross = cross.reindex(columns=[False, True], fill_value=0).rename(columns={False: "Sin descuento", True: "Con descuento"})
+    cross.loc["Total"] = cross.sum()
+    cross["% con descuento"] = 100 * cross["Con descuento"] / cross.sum(axis=1)
+    table(cross.round(2), "Tabla cruzada de descuentos por tienda", index=True)
+    amounts = counts.groupby(["id_tienda", "fin_semana"], as_index=False).ingreso.sum()
+    grouped = go.Figure()
+    for weekend, label, color, pattern in ((False, "Lunes a viernes", colors[0], ""), (True, "Fin de semana", colors[1], "/")):
+        rows = amounts[amounts.fin_semana.eq(weekend)]
+        grouped.add_bar(x=rows.id_tienda, y=rows.ingreso, name=label, marker=dict(color=color, pattern_shape=pattern))
+    grouped.update_layout(barmode="group", title="Ingreso neto por tienda y tipo de día")
+    figure(grouped, "Las barras rayadas representan el fin de semana.")
+    table(amounts.assign(Tipo=amounts.fin_semana.map({True: "Fin de semana", False: "Lunes a viernes"})).drop(columns="fin_semana").round(2),
+          "Ingresos por tienda y tipo de día")
 
 
-def cancellation_view(operation, colors, goal):
-    st.header("Líneas anuladas por local y mes")
+def cancellation_view(revision, selection, operation, colors, goal):
+    st.header(CANCEL_VIEW)
+    st.markdown("**Pregunta SMART.** ¿Qué tiendas superan la meta de anulaciones mensual y requieren una revisión operativa en el siguiente cierre?")
+    with st.expander("Ficha técnica · KPI-OPE-003"):
+        table(pd.DataFrame([
+            ("Definición", "Líneas con cantidad negativa / total de líneas × 100"),
+            ("Propósito", "Revisar anulaciones y procedimientos de operación"),
+            ("Fuente y frecuencia", "Capa Silver del POS · mensual"),
+            ("Responsable", "Gerencia de Operaciones"),
+            ("Meta", percent(goal)),
+            ("Rangos", f"Dentro de meta ≤ {percent(goal)}. Alerta hasta {percent(goal*1.5)}. Crítico al superar ese valor."),
+        ], columns=["Campo", "Detalle"]), "Ficha técnica de tasa de anulación")
     frame = operation.copy()
     frame["tasa"] = 100 * frame.anulaciones / frame.lineas
     frame["Estado"] = np.select(
@@ -347,11 +502,27 @@ def cancellation_view(operation, colors, goal):
     bars(rates, "Local", "Tasa (%)",
          f"{rates.Local.iloc[0]} tiene la mayor tasa en el filtro. El estado se indica por escrito en la tabla.", colors)
     table(frame.drop(columns="mes").sort_values("tasa", ascending=False).round(2), "Líneas, anulaciones, importes y estado por local y mes")
+    heatmap(frame.pivot(index="id_tienda", columns="Mes", values="tasa"), "Anulaciones por tienda y mes", "% de líneas", colors)
+    with st.expander("Diagnóstico por cajero", key="cajeros", on_change="rerun") as cashiers:
+        if cashiers.open:
+            minimum = st.number_input("Mínimo de líneas por cajero", 50, 5000, 500, 50)
+            ranking = query(revision, selection, f"""
+                SELECT CASE WHEN operador = 0 THEN 'SIN CAJERO' ELSE 'Operador ' || operador END AS Cajero,
+                       sum(lineas)::BIGINT AS lineas, sum(anulaciones)::BIGINT AS anulaciones,
+                       100.0 * sum(anulaciones) / sum(lineas) AS tasa
+                FROM cajeros WHERE {SCOPE} GROUP BY operador HAVING sum(lineas) >= ?
+                ORDER BY tasa DESC, operador LIMIT 10
+            """, (minimum,))
+            ranking["Estado"] = np.select([ranking.tasa <= goal, ranking.tasa <= goal*1.5],
+                                         ["Dentro de meta", "Alerta"], default="Crítico")
+            table(ranking.round(2), "Diez operadores con mayor tasa de anulación")
+            st.caption("Los cajeros se muestran con códigos internos de esta versión de datos.")
     st.caption("Importe anulado: valor bruto absoluto de las líneas con cantidad negativa.")
 
 
-def income_view(monthly_local, monthly, colors, cutoff):
-    st.header("Ingresos y cobertura mensual")
+def income_view(revision, selection, monthly_local, monthly, colors, cutoff):
+    st.header(INCOME_VIEW)
+    st.markdown("**Pregunta SMART.** ¿Cuáles son las caídas de ingreso mensual que Comercial debe investigar en el siguiente cierre?")
     frame = monthly.copy()
     frame["Mes"] = frame.mes.dt.strftime("%m/%Y")
     fig = go.Figure()
@@ -367,6 +538,18 @@ def income_view(monthly_local, monthly, colors, cutoff):
     figure(fig, "Los meses excluidos de la comparación llevan un patrón diagonal y una etiqueta en la leyenda.")
     frame["Cobertura"] = np.where(frame.comparable, "Comparable", "Insuficiente")
     table(frame.drop(columns=["mes", "comparable"]).round(2), "Ingresos y variación mensual con cobertura")
+    local_change = monthly_local.assign(Mes=monthly_local.mes.dt.strftime("%m/%Y"))
+    heatmap(local_change.pivot(index="id_tienda", columns="Mes", values="variacion"),
+            "Variación mensual por tienda", "%", colors, diverging=True)
+    stores = query(revision, selection, f"""
+        SELECT id_tienda AS Local, sum(ticket) AS "Ingreso neto", count(*) AS Precuentas,
+               avg(ticket) AS "Ticket medio", sum(comensales) AS "Comensales registrados",
+               sum(ticket) / nullif(sum(comensales),0) AS "Ingreso por comensal (exploratorio)"
+        FROM precuentas WHERE {SCOPE} GROUP BY ALL ORDER BY "Ingreso neto" DESC
+    """)
+    bars(stores, "Local", "Ingreso neto", "Ranking de ingresos acumulados por tienda.", colors)
+    table(stores.round(2), "Ingresos, precuentas, ticket medio y comensales registrados por local")
+    st.caption("La razón por comensal es exploratoria: la fuente contiene registros de tamaño de mesa anómalos.")
     selected = monthly_local.dropna(subset=["variacion"]).loc[lambda t: t.variacion < -cutoff].sort_values("variacion")
     st.subheader("Caídas por revisar")
     if selected.empty:
@@ -382,8 +565,89 @@ def income_view(monthly_local, monthly, colors, cutoff):
                "La variación de cadena exige cobertura en todos los locales seleccionados y un mes anterior consecutivo con ingreso positivo.")
 
 
+def diners_correlation(revision, selection, per_store=False):
+    partition = "PARTITION BY id_tienda" if per_store else ""
+    return query(revision, selection, f"""
+        WITH b AS (
+            SELECT id_tienda, comensales, ticket
+            FROM precuentas WHERE {SCOPE} AND ticket > 0 AND comensales > 0
+        ), rank_data AS (
+            SELECT *,
+                (rank() OVER ({partition} ORDER BY comensales)
+                   + (count(*) OVER (PARTITION BY {"id_tienda, " if per_store else ""}comensales) - 1)/2.0) AS x,
+                (rank() OVER ({partition} ORDER BY ticket)
+                   + (count(*) OVER (PARTITION BY {"id_tienda, " if per_store else ""}ticket) - 1)/2.0) AS y
+            FROM b
+        )
+        SELECT {"id_tienda," if per_store else ""} count(*) AS n,
+               count(*) FILTER (WHERE comensales > 1000) AS extremos,
+               CASE WHEN stddev_pop(x) > 0 AND stddev_pop(y) > 0 THEN corr(x,y) END AS rho,
+               CASE WHEN stddev_pop(comensales) > 0 AND stddev_pop(ticket) > 0 THEN corr(comensales,ticket) END AS pearson
+        FROM rank_data {"GROUP BY id_tienda ORDER BY id_tienda" if per_store else ""}
+    """)
+
+
+def diners_view(revision, selection, colors):
+    result = diners_correlation(revision, selection).iloc[0]
+    st.markdown("**Pregunta SMART.** ¿Qué asociación tienen los comensales registrados y el ticket neto en el periodo, para decidir si corresponde evaluar ofertas por tamaño de mesa el próximo trimestre?")
+    if result.n < 2:
+        st.info("Se necesitan por lo menos dos precuentas con ticket y comensales positivos.")
+        return
+    st.markdown(f"Se analizaron **{num(result.n, 0)}** precuentas. "
+                f"Hay **{num(result.extremos, 0)}** con más de 1 000 comensales registrados. Interpreta el resultado como exploratorio.")
+    sample = query(revision, selection, f"""
+        SELECT comensales, ticket, n_lineas, descuento, hora
+        FROM precuentas WHERE {SCOPE} AND ticket > 0 AND comensales > 0
+        ORDER BY hash(id_tienda, dia, comensales, ticket, n_lineas, descuento, hora) LIMIT 20000
+    """)
+    kendall = stats.kendalltau(sample.comensales, sample.ticket)
+    metric_row((
+        ("Pearson (r)", num(result.pearson, 3), "Base filtrada completa."),
+        ("Spearman (ρ)", num(result.rho, 3), "Rangos promedio para empates en la base filtrada."),
+        ("Kendall (τ)", num(kendall.statistic, 3), f"Muestra reproducible de {num(len(sample), 0)} precuentas."),
+    ))
+    methods = {"Pearson": "pearson", "Spearman": "spearman", "Kendall": "kendall"}
+    method = st.selectbox("Método de la matriz", tuple(methods))
+    correlation_matrix = sample.corr(method=methods[method])
+    heatmap(correlation_matrix, f"Matriz de {method} · muestra de {num(len(sample), 0)} precuentas", "Coeficiente", colors, diverging=True)
+    dispersion = sample.head(1800)
+    graph = go.Figure(go.Scatter(
+        x=dispersion.comensales, y=dispersion.ticket, mode="markers", marker=dict(color=colors[0], size=6),
+        name="Precuentas",
+    ))
+    if dispersion.comensales.nunique() > 1:
+        slope, intercept = np.polyfit(dispersion.comensales, dispersion.ticket, 1)
+        limits = np.array([dispersion.comensales.min(), dispersion.comensales.max()])
+        graph.add_scatter(x=limits, y=intercept + slope*limits, mode="lines", name="Tendencia lineal",
+                          line=dict(color=colors[1], dash="dash"))
+    graph.update_layout(title="Comensales registrados y ticket", xaxis_title="Comensales", yaxis_title="Ticket neto")
+    figure(graph, f"Dispersión reproducible de {num(len(dispersion), 0)} registros. Los valores extremos permanecen visibles.")
+    local = diners_correlation(revision, selection, per_store=True)
+    by_store = go.Figure(go.Bar(x=local.id_tienda, y=local.rho, marker_color=colors[0]))
+    by_store.add_hline(y=.50, line_dash="dash", annotation_text="Referencia ρ = 0,50")
+    by_store.update_layout(title="Spearman de comensales y ticket por tienda", yaxis_title="Spearman (ρ)", yaxis_range=[-1, 1])
+    figure(by_store, "Comparación de asociaciones por tienda. La línea marca una referencia exploratoria de 0,50.")
+    table(local.round(3), "Correlación de comensales y ticket por tienda")
+    sensitivity = query(revision, selection, f"""
+        WITH b AS (SELECT comensales, ticket FROM precuentas WHERE {SCOPE} AND ticket > 0 AND comensales > 0),
+        limits AS (SELECT quantile_cont(ticket, .25) AS q1, quantile_cont(ticket, .75) AS q3 FROM b)
+        SELECT count(*) AS n, CASE WHEN stddev_pop(comensales) > 0 AND stddev_pop(ticket) > 0
+                                   THEN corr(comensales, ticket) END AS r
+        FROM b CROSS JOIN limits
+        WHERE ticket BETWEEN q1 - 1.5*(q3-q1) AND q3 + 1.5*(q3-q1)
+    """).iloc[0]
+    st.markdown(f"**Sensibilidad.** Pearson al excluir atípicos de ticket por Tukey: "
+                f"**{num(sensitivity.r, 3)}** con {num(sensitivity.n, 0)} precuentas.")
+    st.caption("La hora, los descuentos y la composición de cada tienda pueden influir en la asociación. Los gráficos no identifican una causa.")
+
+
 def association_view(revision, selection, colors, confidence):
-    st.header("Tragos y piqueos por precuenta")
+    st.header(ASSOCIATION_VIEW)
+    analysis = st.selectbox("Análisis de correlación", ("Comensales y ticket", "Tragos y piqueos"))
+    if analysis == "Comensales y ticket":
+        diners_view(revision, selection, colors)
+        return
+    st.subheader("Tragos y piqueos por precuenta")
     result = association(revision, selection, detailed=True)
     metric_row((
         ("Spearman (ρ)", num(result["rho"], 3), "Correlación de rangos con empates."),
@@ -416,7 +680,8 @@ def association_view(revision, selection, colors, confidence):
 
 
 def inference_view(revision, selection, colors, alpha, confidence, monthly_local, daily):
-    st.header("Diferencias y asociaciones estadísticas")
+    st.header(INFERENCE_VIEW)
+    st.markdown("**Pregunta SMART.** ¿La brecha de ticket entre fin de semana y días laborables es relevante para la próxima planificación de personal y promociones?")
     groups = query(revision, selection, f"""
         SELECT isodow(dia) >= 6 AS fin_semana, count(*) AS n, avg(ticket) AS media,
                stddev_samp(ticket) AS desviacion
@@ -448,7 +713,13 @@ def inference_view(revision, selection, colors, alpha, confidence, monthly_local
                          f"(IC aproximado {confidence:.0%}: {percent(left, 2)} a {percent(right, 2)}).")
                 st.caption("IC relativo por método delta sobre el logaritmo de la razón. El intervalo supone independencia entre precuentas. "
                            "Para decidir cambios operativos, valida también por tienda y por fecha.")
-        bars(groups, "Grupo", "media", f"El ticket medio de fin de semana fue {num(a.media)} y de lunes a viernes {num(b.media)}.", colors)
+        interval_chart = go.Figure(go.Bar(
+            x=groups.Grupo, y=groups.media, marker_color=colors[0],
+            error_y=dict(array=groups["IC superior"] - groups.media,
+                         arrayminus=groups.media - groups["IC inferior"], color=INK),
+        ))
+        interval_chart.update_layout(title="Ticket medio con intervalos de confianza", yaxis_title="Ticket neto")
+        figure(interval_chart, f"El ticket medio de fin de semana fue {num(a.media)} y de lunes a viernes {num(b.media)}.")
     else:
         st.info("Se necesitan por lo menos dos tickets positivos en cada grupo para el contraste de Welch.")
 
@@ -488,6 +759,26 @@ def inference_view(revision, selection, colors, alpha, confidence, monthly_local
 
     with st.expander("Contrastes complementarios", key="extra_tests", on_change="rerun") as tests:
         if tests.open:
+            st.subheader("Mann–Whitney · fin de semana frente a días laborables")
+            sampled = query(revision, selection, f"""
+                WITH base AS (
+                    SELECT isodow(dia) >= 6 AS fin_semana, ticket, id_tienda, dia, hora, n_lineas
+                    FROM precuentas WHERE {SCOPE} AND ticket > 0
+                ), ranked AS (
+                    SELECT fin_semana, ticket,
+                      row_number() OVER (PARTITION BY fin_semana ORDER BY hash(id_tienda, dia, hora, n_lineas, ticket)) AS r
+                    FROM base
+                )
+                SELECT fin_semana, ticket FROM ranked WHERE r <= 12500
+            """)
+            weekend = sampled.loc[sampled.fin_semana, "ticket"]
+            weekday = sampled.loc[~sampled.fin_semana, "ticket"]
+            if len(weekend) >= 2 and len(weekday) >= 2:
+                u = stats.mannwhitneyu(weekend, weekday, alternative="two-sided", method="asymptotic")
+                st.write(f"U = {num(u.statistic, 0)}, {p_label(u.pvalue)}. "
+                         f"Muestra reproducible: {num(len(weekend), 0)} y {num(len(weekday), 0)} precuentas.")
+            else:
+                st.caption("Se requieren dos observaciones por grupo.")
             moment = query(revision, selection, f"""
                 SELECT count(*) AS n, avg(ticket) AS media, stddev_samp(ticket) AS sd
                 FROM precuentas WHERE {SCOPE} AND ticket > 0
@@ -500,28 +791,43 @@ def inference_view(revision, selection, colors, alpha, confidence, monthly_local
                 left = stats.t.cdf(t, moment.n-1)
                 right = stats.t.sf(t, moment.n-1)
                 p = {"Distinto": 2 * min(left, right), "Menor": left, "Mayor": right}[alternative]
-                st.write(f"Prueba t de una muestra: t = {num(t)}, {p_label(p)}.")
+                low, high = group_ci(moment.n, moment.media, moment.sd, confidence)
+                st.write(f"Prueba t de una muestra: t = {num(t)}, {p_label(p)}. "
+                         f"Media de {num(moment.media)} (IC {confidence:.0%}: {num(low)} a {num(high)}).")
             valid_months = monthly_local.loc[monthly_local.comparable, "mes"].drop_duplicates().sort_values()
             if len(valid_months) >= 2:
                 start, end = valid_months.iloc[[0, -1]]
+                positive_months = query(revision, selection, f"""
+                    SELECT id_tienda, date_trunc('month', dia) AS mes, avg(ticket) AS media
+                    FROM precuentas WHERE {SCOPE} AND ticket > 0 GROUP BY ALL
+                """)
                 pair = (
-                    monthly_local[monthly_local.comparable & monthly_local.mes.isin([start, end])]
-                    .assign(media=lambda f: f.ingreso/f.precuentas)
+                    monthly_local.loc[monthly_local.comparable & monthly_local.mes.isin([start, end]), ["id_tienda", "mes"]]
+                    .merge(positive_months, on=["id_tienda", "mes"])
                     .pivot(index="id_tienda", columns="mes", values="media").dropna()
                 )
-                if len(pair) >= 2 and (pair[end] - pair[start]).std() > 0:
+                if len(pair.columns) == 2 and len(pair) >= 2 and (pair[end] - pair[start]).std() > 0:
                     paired = stats.ttest_rel(pair[end], pair[start])
                     st.write(f"Prueba t pareada entre {start:%m/%Y} y {end:%m/%Y} en {len(pair)} locales: "
                              f"t = {num(paired.statistic)}, {p_label(paired.pvalue)}.")
-                    st.caption("Esta prueba complementaria usa ventas netas de todas las cuentas agrupadas por local-mes.")
+                    st.caption("La comparación usa tickets positivos promediados por tienda y mes.")
             day = daily.assign(dow=daily.dia.dt.dayofweek).groupby("dow").agg(
                 count=("precuentas", "sum"), dates=("dia", "nunique")
             )
             if len(day) == 7:
                 expected = day.dates / day.dates.sum() * day["count"].sum()
                 goodness = stats.chisquare(day["count"], expected)
+                size = np.sqrt(goodness.statistic / day["count"].sum())
                 st.write(f"Bondad de ajuste de cuentas por día disponible: χ² = {num(goodness.statistic)}, "
-                         f"{p_label(goodness.pvalue)}.")
+                         f"{p_label(goodness.pvalue)}, w = {num(size, 3)}.")
+                labels = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+                fit = pd.DataFrame({"Día": labels, "Observado": day["count"].to_numpy(), "Esperado": expected.to_numpy()})
+                chart = go.Figure()
+                chart.add_bar(x=labels, y=fit.Observado, name="Observado", marker_color=colors[0])
+                chart.add_bar(x=labels, y=fit.Esperado, name="Esperado", marker=dict(color=colors[1], pattern_shape="/"))
+                chart.update_layout(barmode="group", yaxis_title="Precuentas")
+                figure(chart, "Precuentas por día de la semana. Las barras rayadas muestran la cantidad esperada por días disponibles.")
+                table(fit.round(2), "Precuentas observadas y esperadas por día")
 
 
 st.title("Ventas del POS Rústica")
@@ -531,7 +837,7 @@ with st.sidebar:
     st.header("Explorar")
     view = st.selectbox("Vista del tablero", VIEWS, key="vista")
     if view != ACCESSIBILITY_VIEW:
-        st.button("Ver antes y después", icon=":material/contrast:", on_click=open_accessibility)
+        st.button("Ver antes y después", icon=":material/contrast:", on_click=open_view, args=(ACCESSIBILITY_VIEW,))
     audience = st.selectbox("Audiencia del resumen", ("Dirección", "Operaciones", "Analítica"), key="audiencia")
     mode = st.selectbox("Modo de visión de los gráficos", tuple(PALETTES), key="vision")
     colors = PALETTES[mode]
@@ -568,7 +874,7 @@ with st.sidebar:
     with st.expander("Parámetros de análisis"):
         cancellation_goal = st.number_input("Meta de anulación (%)", 0.1, 20.0, 2.0, 0.1)
         decline = st.slider("Umbral de caída mensual (%)", 1, 40, 10)
-        alpha = st.selectbox("Nivel de significancia", (0.05, 0.01, 0.001))
+        alpha = st.selectbox("Nivel de significancia", (0.05, 0.01, 0.001), index=2)
         confidence = st.selectbox("Confianza del intervalo", (0.90, 0.95, 0.99), index=1)
 
 if not isinstance(period, tuple) or len(period) != 2:
@@ -589,24 +895,24 @@ try:
     if view == "Resumen":
         sorted_category = categories.groupby("categoria").ingreso.sum().sort_values(ascending=False)
         executive(totals, action_table, sorted_category, monthly,
-                  association(revision, selection), colors, audience, decline)
+                  diners_correlation(revision, selection).rho.iloc[0], colors, audience, decline)
         with st.expander("Fuente y preparación"):
             source, discarded = db.quality
             st.write(f"Capa Silver del POS: {num(source, 0)} líneas. "
                      f"{num(discarded, 0)} excluidas por identificador, tienda o fecha ausente.")
             st.caption("Precuenta identificada por local, fecha e identificador. Ticket neto = suma de cantidad × precio − descuento. "
                        "Importes en unidades del POS. Las comparaciones de ticket emplean precuentas positivas.")
-    elif view == "Ticket":
+    elif view == TICKET_VIEW:
         ticket_view(revision, selection, colors)
-    elif view == "Mix de carta":
-        mix_view(categories, colors)
-    elif view == "Anulaciones":
-        cancellation_view(action_table, colors, cancellation_goal)
-    elif view == "Ingresos":
-        income_view(local_month, monthly, colors, decline)
-    elif view == "Tragos y piqueos":
+    elif view == MIX_VIEW:
+        mix_view(revision, selection, categories, colors)
+    elif view == CANCEL_VIEW:
+        cancellation_view(revision, selection, action_table, colors, cancellation_goal)
+    elif view == INCOME_VIEW:
+        income_view(revision, selection, local_month, monthly, colors, decline)
+    elif view == ASSOCIATION_VIEW:
         association_view(revision, selection, colors, confidence)
-    elif view == "Inferencia":
+    elif view == INFERENCE_VIEW:
         inference_view(revision, selection, colors, alpha, confidence, local_month, daily)
 except (duckdb.Error, OSError):
     LOG.exception("Fallo al consultar los agregados de Rústica")
