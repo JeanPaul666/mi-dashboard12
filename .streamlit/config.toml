@@ -1,0 +1,22 @@
+[theme]
+base = "light"
+primaryColor = "#710E27"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F6F3"
+textColor = "#172C29"
+linkColor = "#175273"
+linkUnderline = true
+borderColor = "#55716B"
+dataframeBorderColor = "#55716B"
+dataframeHeaderBackgroundColor = "#F1F6F3"
+showWidgetBorder = true
+showSidebarBorder = true
+baseFontSize = 17
+font = "sans-serif"
+
+[client]
+showErrorDetails = "none"
+
+[server]
+headless = true
+fileWatcherType = "none"
