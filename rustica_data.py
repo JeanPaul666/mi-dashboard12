@@ -67,6 +67,10 @@ class Store:
 
         for key in sorted(REQUIRED):
             names[key] = '"' + names[key].replace('"', '""') + '"'
+        optional = {}
+        for name in ("cant_adultos", "cant_ninos", "id_cajero"):
+            column = names.get(name)
+            optional[name] = '"' + column.replace('"', '""') + '"' if column else "NULL"
         relation.create_view("fuente")
         self.connection.execute(f"""
             CREATE TABLE lineas AS
@@ -79,6 +83,9 @@ class Store:
                 coalesce(try_cast({names['precio_unitario']} AS DOUBLE), 0) AS precio,
                 coalesce(try_cast({names['descuento_total']} AS DOUBLE), 0) AS descuento,
                 coalesce(nullif(upper(trim(cast({names['categoria_familia']} AS VARCHAR))), ''), 'SIN CATEGORÍA') AS categoria,
+                nullif(trim(cast({optional['id_cajero']} AS VARCHAR)), '') AS cajero,
+                coalesce(try_cast({optional['cant_adultos']} AS INTEGER), 0)
+                    + coalesce(try_cast({optional['cant_ninos']} AS INTEGER), 0) AS comensales,
                 unidades * precio AS bruto,
                 bruto - descuento AS neto
             FROM fuente
@@ -94,6 +101,7 @@ class Store:
             SELECT id_tienda, dia, sum(neto) AS ticket, sum(descuento) AS descuento,
                    bool_or(descuento > 0) AS con_descuento, count(*)::INTEGER AS n_lineas,
                    date_part('hour', min(apertura))::TINYINT AS hora,
+                   arg_min(comensales, apertura) AS comensales,
                    greatest(0, coalesce(sum(unidades) FILTER (WHERE categoria IN
                        ('TRAGOS Y COCKTELES', 'TRAGOS Y CÓCTELES', 'TRAGOS Y COCTELES')), 0))::INTEGER AS tragos,
                    greatest(0, coalesce(sum(unidades) FILTER (WHERE categoria = 'PIQUEOS'), 0))::INTEGER AS piqueos
@@ -109,6 +117,21 @@ class Store:
             WHERE id_precuenta IS NOT NULL AND id_tienda IS NOT NULL AND dia IS NOT NULL
             GROUP BY ALL
             ORDER BY dia, id_tienda
+        """)
+        self.connection.execute("""
+            CREATE TABLE cajeros AS
+            WITH diario AS (
+                SELECT id_tienda, dia, cajero, count(*) AS lineas,
+                       count(*) FILTER (WHERE unidades < 0) AS anulaciones
+                FROM lineas
+                WHERE id_precuenta IS NOT NULL AND id_tienda IS NOT NULL AND dia IS NOT NULL
+                GROUP BY ALL
+            ), codigos AS (
+                SELECT cajero, row_number() OVER (ORDER BY cajero)::INTEGER AS operador
+                FROM (SELECT DISTINCT cajero FROM diario WHERE cajero IS NOT NULL AND cajero <> 'SIN_CAJERO')
+            )
+            SELECT id_tienda, dia, coalesce(operador, 0) AS operador, lineas, anulaciones
+            FROM diario LEFT JOIN codigos USING (cajero)
         """)
         self.connection.execute("""
             CREATE TABLE operativo AS
